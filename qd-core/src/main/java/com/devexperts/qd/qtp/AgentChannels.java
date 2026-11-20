@@ -24,6 +24,7 @@ import com.devexperts.qd.ng.RecordSource;
 import com.devexperts.qd.util.RateLimiter;
 
 import java.util.Collection;
+import java.util.function.ToLongFunction;
 
 /**
  * The AgentChannels class represents a collection of agent channels, each associated with a QDAgent.
@@ -121,6 +122,9 @@ public class AgentChannels {
     final ChannelShaper[] shapers;
     private final AgentChannel[] channels; // initially all elements are null, filled (assigned) lazily
     private final RateLimiter rateLimiter;
+    // Counted over the shapers rather than the channels created so far, so that sumChannels treats
+    // a contract the same before and after its channels are created
+    private final int[] shapersPerContract = new int[QDContract.values().length];
 
     public AgentChannels(Owner owner, Collection<ChannelShaper> shapers) {
         this(owner, shapers, RateLimiter.UNLIMITED);
@@ -131,6 +135,9 @@ public class AgentChannels {
         this.shapers = shapers.toArray(new ChannelShaper[0]);
         channels = new AgentChannel[this.shapers.length];
         this.rateLimiter = rateLimiter;
+        for (ChannelShaper shaper : this.shapers) {
+            shapersPerContract[shaper.getContract().ordinal()]++;
+        }
     }
 
     /**
@@ -234,18 +241,84 @@ public class AgentChannels {
     }
 
     /**
-     * Returns the cumulative count of all records that have been dropped due to buffer overflow.
-     *
-     * @return the total number of dropped records since subscription start
+     * Returns the cumulative count of records dropped on buffer overflow over all channels,
+     * the totals of agents closed during channel reconfiguration included, so the value never
+     * decreases within a connection.
      */
     public long getDroppedRecords() {
-        long droppedRecords = 0;
-        // Note: when we start closing agents, we need to remember the accumulated DroppedRecords from closed agents
+        return sumChannels(null, AgentChannel::getDroppedRecords, false);
+    }
+
+    /**
+     * Returns the cumulative count of records dropped on buffer overflow by the channels of the
+     * specified contract, the totals of agents closed during channel reconfiguration included,
+     * so the value never decreases within a connection.
+     */
+    public long getDroppedRecords(QDContract contract) {
+        return sumChannels(contract, AgentChannel::getDroppedRecords, false);
+    }
+
+    /**
+     * Returns the cumulative count of subscription records rejected by the
+     * {@link ChannelShaper#setMaxSub(int) maxSub} limit over all channels, the rejected
+     * agents included.
+     */
+    public long getRejectedSubLimit() {
+        return sumChannels(null, AgentChannel::getRejectedSubLimit, false);
+    }
+
+    /**
+     * Returns the cumulative count of subscription records rejected by the
+     * {@link ChannelShaper#setMaxSub(int) maxSub} limit by the channels of the specified
+     * contract, the rejected agents included.
+     */
+    public long getRejectedSubLimit(QDContract contract) {
+        return sumChannels(contract, AgentChannel::getRejectedSubLimit, false);
+    }
+
+    /**
+     * Returns the cumulative count of subscription records rejected by the channel filters over
+     * all channels. A contract served by more than one channel contributes zero instead of its
+     * figure, because such channels are additive: each one's filter rejects what a sibling accepts.
+     */
+    public long getRejectedSubFilter() {
+        return sumChannels(null, AgentChannel::getRejectedSubFilter, true);
+    }
+
+    /**
+     * Returns the cumulative count of subscription records rejected by the channel filters of
+     * the specified contract, or zero for a contract served by more than one channel, because such
+     * channels are additive: each one's filter rejects what a sibling accepts.
+     */
+    public long getRejectedSubFilter(QDContract contract) {
+        return sumChannels(contract, AgentChannel::getRejectedSubFilter, true);
+    }
+
+    void logRejectedSub() {
         for (AgentChannel channel : channels) {
-            if (channel != null) // not initialized yet (no subscription)
-                droppedRecords += channel.getDroppedRecords();
+            if (channel == null)
+                continue; // not initialized yet (no subscription)
+            channel.logRejectedSub();
         }
-        return droppedRecords;
+    }
+
+    // Under singleChannelPerContract a contract with two or more channels contributes zero in place of its
+    // sum: the sum re-aggregates above the connection, where a sentinel would poison every enclosing total
+    private long sumChannels(QDContract contract, ToLongFunction<AgentChannel> counter,
+        boolean singleChannelPerContract)
+    {
+        long sum = 0;
+        for (AgentChannel channel : channels) {
+            if (channel == null)
+                continue;
+            QDContract channelContract = channel.shaper.getContract();
+            if (contract != null && channelContract != contract)
+                continue;
+            if (singleChannelPerContract && shapersPerContract[channelContract.ordinal()] > 1)
+                continue;
+            sum += counter.applyAsLong(channel);
+        }
+        return sum;
     }
 
     public void close() {

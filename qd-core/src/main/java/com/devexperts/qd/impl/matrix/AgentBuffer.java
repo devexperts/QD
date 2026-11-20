@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -29,6 +29,7 @@ class AgentBuffer implements RecordFilter {
     private static final Logging log = Logging.getLogging(AgentBuffer.class);
 
     private final QDStats stats;
+    private final QDStats statsDropped;
     private final Agent agent;
     private final RecordBuffer buffer;
 
@@ -50,6 +51,7 @@ class AgentBuffer implements RecordFilter {
     AgentBuffer(Agent agent) {
         this.agent = agent;
         this.stats = agent.stats.create(QDStats.SType.AGENT_DATA);
+        this.statsDropped = agent.stats.create(QDStats.SType.DROPPED_DATA);
         this.buffer = new RecordBuffer(agent.collector.getAgentBufferMode(agent));
         this.maxBufferSize = agent.collector.management.getAgentBufferSizeDefault();
     }
@@ -231,8 +233,9 @@ class AgentBuffer implements RecordFilter {
         lastDroppedCipher = cursor.getCipher();
         lastDroppedSymbol = cursor.getSymbol();
         lastDroppedRecord = cursor.getRecord();
+        // droppedRecords is reported per connection and to the peer, statsDropped per record to the stats tree
         droppedRecords++;
-        agent.collector.statsDropped.updateAdded(cursor.getRecord().getId());
+        statsDropped.updateAdded(cursor.getRecord().getId());
     }
 
     public void logDrops(Agent agent) {
@@ -266,6 +269,7 @@ class AgentBuffer implements RecordFilter {
 
     public void closeStats() {
         stats.close();
+        statsDropped.close();
     }
 
 }

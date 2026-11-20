@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -253,6 +253,12 @@ public interface QDAgent extends RecordProvider, SubscriptionContainer, QDStatsC
      */
     @Experimental
     public long getDroppedRecords();
+
+    /**
+     * Returns the cumulative count of subscription records rejected by the agent's filter.
+     */
+    @Experimental
+    public long getRejectedSubFilter();
 
     /**
      * Strategy for handling of stream and history buffer overflow events.

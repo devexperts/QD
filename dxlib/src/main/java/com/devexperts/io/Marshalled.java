@@ -12,6 +12,7 @@
 package com.devexperts.io;
 
 import com.devexperts.util.LogUtil;
+import com.devexperts.util.SystemProperties;
 
 import java.io.DataOutput;
 import java.io.IOException;
@@ -51,6 +52,10 @@ import java.util.Arrays;
  * @param <T> the type of the marshalled object.
  */
 public final class Marshalled<T> {
+
+    // Allows to deserialize object for logging purposes when calling toString() method.
+    private static final boolean FORCE_DESERIALIZE_FLAG =
+        SystemProperties.getBooleanProperty(Marshalled.class, "forceDeserializeForLogging", false);
 
     /**
      * The null object for default {@link Marshaller#SERIALIZATION SERIALIZATION} marshaller.
@@ -159,6 +164,23 @@ public final class Marshalled<T> {
     }
 
     /**
+     * Returns marshalled object for a specified serial class context.
+     * The result of this method is not {@code null}.
+     *
+     * @param serialContext the serial class context for load class.
+     * @return marshalled object.
+     * @throws IllegalStateException on attempt to change context for the marshalled object
+     *     with missing byte array representation
+     */
+    public Marshalled<T> changeSerialClassContext(SerialClassContext serialContext) {
+        if (this.serialContext == serialContext)
+            return this;
+        if (bytes == UNDEFINED)
+            throw new IllegalStateException("Cannot change SerialClassContext without bytes");
+        return new Marshalled<>((T) UNDEFINED, bytes, marshaller, serialContext);
+    }
+
+    /**
      * Returns object representation of this marshalled object.
      * This methods loads classes using a context class loader
      * (see {@link Thread#getContextClassLoader() Thread.getContextClassLoader}) or
@@ -211,6 +233,8 @@ public final class Marshalled<T> {
             return this.object = marshaller.readObjectFrom(in, bytes.length, serialContext);
         } catch (IOException e) {
             throw this.exception = new MarshallingException(e);
+        } catch (RuntimeException e) {
+            throw this.exception = new MarshallingException(new IOException(e));
         }
     }
 
@@ -319,11 +343,19 @@ public final class Marshalled<T> {
      */
     @Override
     public String toString() {
-        try {
-            T object = getObject();
+        T object = this.object;
+        if (object != UNDEFINED)
             return LogUtil.deepToString(object);
+        MarshallingException exception = this.exception;
+        if (exception != null)
+            return "<marshalled[" + bytes.length + "]: " + exception + ">";
+        if (!FORCE_DESERIALIZE_FLAG)
+            return "<marshalled[" + bytes.length + "]>";
+
+        try {
+            return LogUtil.deepToString(getObject());
         } catch (Throwable e) {
-            return "Could not unmarshall: " + e;
+            return "<marshalled[" + bytes.length + "]: " + e + ">";
         }
     }
 }

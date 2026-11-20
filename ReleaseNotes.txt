@@ -1,3 +1,47 @@
+QDS 3.358:
+
+* [QD-1748] Report dropped data and rejected subscription to the peer
+  - An uplink reports to the downlink the number of records dropped on buffer overflow,
+    rejected by the 'maxSub' limit or by the subscription filter.
+    Filter rejections are reported as 0 for a QD contract served by more than one channel
+  - New connector property 'statusPeriod' defines how often this information is sent and logged.
+    Default is 10s, can be changed by system property 'com.devexperts.qd.qtp.statusPeriod'
+  - New MARS monitoring nodes of each connector: 'dropped', 'rejected_sub_limit' and 'rejected_sub_filter'
+  - New JMX attributes of a connection: 'DroppedRecordsStr', 'RejectedSubLimitStr' and
+    'RejectedSubFilterStr' for its own figures, 'PeerDroppedRecordsStr',
+    'PeerRejectedSubLimitStr' and 'PeerRejectedSubFilterStr' for the figures its peer reports
+* [QD-1805] dxLib: Add option to DxFeedPatternLayout to mask control chars
+  - BACKWARD-INCOMPATIBLE CHANGE: DxFeedPatternLayout now masks all "control chars",
+    i.e instead of '^@', '?' will be printed in log
+  - Added new options for DxFeedPatternLayout, sample Log4j2 configuration:
+     appender.console.layout.type=dxFeedPatternLayout
+     # Mask control chars ("true" by default, "false" to revert to old behavior)
+     appender.console.layout.maskControlChars=true
+     # Charset to be used for log encoding (system default, if not specified)
+     appender.console.layout.charset=UTF-8
+* [QD-1806] BUG FIX: Fix NioWriter hanging in the selector loop forever
+* [QD-1807] BUG FIX: Thread-local object pool keeps a reference to every object it hands out
+* [QD-1808] BUG FIX: [RMI] Closing a connection does not release its composed responses
+* [QD-1810] SerialClassContext shall be used to validate proxy interfaces during deserialization
+   - DEPRECATION NOTE: SerialClassContext whitelist/blacklist are deprecated in favor of
+     the built-in Java serialization filters (ObjectInputFilter, "jdk.serialFilter").
+* [QD-1813] [RMI] Avoid deserialization of subject and parameters when they are not needed
+  - A new JVM parameter "-Dcom.devexperts.io.Marshalled.forceDeserializeForLogging=true|false" (false by default)
+    is used to allow/prevent deserialization of Marshalled objects for logging in toString() method.
+    If the object has already been deserialized, it will be printed in the log with detailed information.
+  - NOTE: Set this flag to "true" for testing and investigation purposes.
+* [QD-1816] [Schedule] Holidays 2027
+* [QD-1817] BUG FIX: DXFeedFilter.Builder.build() scans the whole classpath for factories on every call
+* [QD-1818] BUG FIX: SerialClassContext never reads default whitelist and blacklist from classpath
+   - BACKWARD-INCOMPATIBLE CHANGE: DEFAULT_WHITE_LIST_NAME and DEFAULT_BLACK_LIST_NAME no longer start with "/".
+     SerialClassWhitelist.txt and SerialClassBlacklist.txt are now loaded by default as expected.
+* [QD-969] Support limiting the subscription size per channel
+  - New channel property 'maxSub' limits the subscription of the channel to the given number of (record, symbol) pairs,
+    unlimited by default
+    Format: channels=(ticker[maxSub=100])(stream[maxSub=50])
+  - Subscription above the limit is rejected and logged; removals are always accepted
+  - The limit is approximate: configure 'maxSub' with a margin that suits the client's resubscription pattern
+
 QDS 3.357:
 
 * [QD-1145] Flaky test: RMIChannelTest.testChannelSendBeforeRequest

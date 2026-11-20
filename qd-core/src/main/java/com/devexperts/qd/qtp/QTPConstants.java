@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2024 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -72,6 +72,15 @@ public class QTPConstants {
      */
     public static final LocalTime CONNECTION_RESTORE_TIME =
         TimeUtil.parseLocalTime(System.getProperty("com.devexperts.qd.qtp.connectionRestoreTime"));
+
+    /**
+     * Default period at which a connection reports its accumulated status to the peer — the
+     * counters of records dropped on buffer overflow, of subscription rejected by the
+     * {@code maxSub} limit and of subscription rejected by a channel filter, carried by
+     * DESCRIBE_PROTOCOL.
+     */
+    public static final long STATUS_PERIOD =
+        TimePeriod.valueOf(SystemProperties.getProperty("com.devexperts.qd.qtp.statusPeriod", "10s")).getTime();
 
     /**
      * Defines the graceful delay for different socket activities

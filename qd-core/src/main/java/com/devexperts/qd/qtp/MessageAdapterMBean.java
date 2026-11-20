@@ -68,4 +68,52 @@ public interface MessageAdapterMBean {
      * Sets the maximum bound for aggregation period validation.
      */
     default void setMaxAggregationPeriod(String maxAggregationPeriod) {}
+
+    // ========== Status Counters ==========
+
+    /**
+     * Returns the records this connection dropped on agent buffer overflow since it opened, per
+     * contract as {@code "Ticker=5, History=3"} and {@code "0"} while it dropped nothing.
+     * Returns {@code null} if not reported.
+     */
+    default String getDroppedRecordsStr() { return null; }
+
+    /**
+     * Returns the subscription records this connection rejected by the {@code maxSub} limit since
+     * it opened, per contract as {@code "Ticker=17"} and {@code "0"} while it rejected nothing.
+     * Returns {@code null} if not reported.
+     */
+    default String getRejectedSubLimitStr() { return null; }
+
+    /**
+     * Returns the subscription records this connection's channel filters rejected since it
+     * opened, per contract as {@code "Ticker=17"} and {@code "0"} while they rejected nothing;
+     * a contract served by more than one channel reports zero.
+     * Returns {@code null} if not reported.
+     */
+    default String getRejectedSubFilterStr() { return null; }
+
+    /**
+     * Returns the records the peer reports having dropped on agent buffer overflow since this
+     * connection opened, per contract as {@code "Ticker=5, History=3"} and {@code "0"} while the
+     * peer reported nothing dropped.
+     * Returns {@code null} if not reported.
+     */
+    default String getPeerDroppedRecordsStr() { return null; }
+
+    /**
+     * Returns the subscription records the peer reports having rejected by its {@code maxSub}
+     * limit since this connection opened, per contract as {@code "Ticker=17"} and {@code "0"}
+     * while the peer reported nothing rejected.
+     * Returns {@code null} if not reported.
+     */
+    default String getPeerRejectedSubLimitStr() { return null; }
+
+    /**
+     * Returns the subscription records the peer reports its channel filters having rejected since
+     * this connection opened, per contract as {@code "Ticker=17"} and {@code "0"} while the peer
+     * reported nothing rejected; a contract the peer serves with more than one channel reports zero.
+     * Returns {@code null} if not reported.
+     */
+    default String getPeerRejectedSubFilterStr() { return null; }
 }

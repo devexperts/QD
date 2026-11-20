@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2023 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -32,7 +32,14 @@ class RMILog {
     }
 
     static <T> void logExecutionError(RMIExecutionTaskImpl<T> execution, RMIExceptionType type, Throwable e) {
-        log.error(type.getMessage() + ": " + execution, e);
+        // Never fail on logging - even if toString() fails
+        try {
+            log.error(type.getMessage() + ": " + execution, e);
+        } catch (Throwable t) {
+            log.error("Failed to log \"" + type.getMessage() + "\" error", t);
+            if (e != null)
+                log.error("Original error: " + type.getMessage(), e);
+        }
     }
 
     static String composeExecutionTaskString(RMIConnection connection, long requestId, long channelId, String task) {

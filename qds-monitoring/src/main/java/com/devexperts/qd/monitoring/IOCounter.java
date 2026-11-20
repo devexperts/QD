@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2024 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -29,8 +29,11 @@ class IOCounter {
     static final int DATA_WRITE_RECORDS = 7;
     static final int DATA_READ_LAGS = 8;
     static final int DATA_WRITE_LAGS = 9;
+    static final int DROPPED_RECORDS = 10;
+    static final int REJECTED_SUB_LIMIT = 11;
+    static final int REJECTED_SUB_FILTER = 12;
 
-    static final int COUNTER_COUNT = 10;
+    static final int COUNTER_COUNT = 13;
 
     static final QDStats.SValue[] VALUES = {
         QDStats.SValue.IO_READ_BYTES,
@@ -43,6 +46,9 @@ class IOCounter {
         QDStats.SValue.IO_DATA_WRITE_RECORDS,
         QDStats.SValue.IO_DATA_READ_LAGS,
         QDStats.SValue.IO_DATA_WRITE_LAGS,
+        QDStats.SValue.IO_DROPPED_RECORDS,
+        QDStats.SValue.IO_REJECTED_SUB_LIMIT,
+        QDStats.SValue.IO_REJECTED_SUB_FILTER,
     };
 
     private final MessageConnector connector;

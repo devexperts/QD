@@ -34,7 +34,7 @@ class Ticker extends Collector implements QDTicker {
     private final TickerStorage storage; // SYNC: global
 
     Ticker(Builder<?> builder) {
-        super(builder, false, true, false);
+        super(builder, false, true);
         storage = new TickerStorage(scheme, mapper, statsStorage, builder.hasEventTimeSequence());
     }
 

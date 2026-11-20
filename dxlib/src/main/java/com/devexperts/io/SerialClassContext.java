@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -30,25 +30,61 @@ import java.util.Objects;
 import java.util.WeakHashMap;
 
 /**
- * Defines context of deserialization operation. Class contains whitelist, blacklist and classLoader.
+ * Defines context of deserialization operation. Class contains the class loader that is used to resolve
+ * classes during deserialization, and (deprecated) whitelist and blacklist of class names.
+ * Use {@link #getDefaultSerialContext(ClassLoader) getDefaultSerialContext} to obtain a context
+ * for a given class loader.
+ * Note, this class retains {@link WeakReference weak reference} to the class loader.
+ *
+ * <p><b>Deprecated whitelist and blacklist.</b>
  * Whitelist and blacklist can be set in different ways:
  * <ul>
  * <li>Specified in code using {@link #createSerialClassContext(ClassLoader, Collection, Collection) createSerialClassContext}</li>
- * <li>Read from class path resources {@link #DEFAULT_BLACK_LIST_NAME} and {@link #DEFAULT_BLACK_LIST_NAME}
+ * <li>Read from class path resources {@link #DEFAULT_WHITE_LIST_NAME} and {@link #DEFAULT_BLACK_LIST_NAME}
  *     using {@link #getDefaultSerialContext(ClassLoader) getDefaultSerialContext}</li>
  * </ul>
- * Note, this class retains {@link WeakReference weak reference} to the class loader.
+ * Filtering classes with whitelist and blacklist is deprecated.
+ * Use the Java platform security mechanism based on {@code java.io.ObjectInputFilter} instead.
+ * The whitelist and blacklist are only name-based and do not cover all deserialization vectors
+ * (for example, they do not constrain the depth, array sizes or reference count of the object graph).
+ * The platform filter is maintained by the JDK and should be preferred for restricting classes allowed
+ * during deserialization.
+ *
+ * <p>The serialization filtering of JEP 290 is also available on Java 8: it was backported in Java 8u121.
+ * On Java 8 the API lives in the {@code sun.misc} package rather than {@code java.io}:
+ * <ul>
+ * <li>A process-wide filter can be configured without any code change via the {@code jdk.serialFilter}
+ *     system property (or the {@code jdk.serialFilter} property in {@code conf/security/java.security}),
+ *     for example {@code -Djdk.serialFilter=com.devexperts.**;java.base/*;!*} to allow only selected
+ *     packages and reject everything else.</li>
+ * <li>A per-stream filter can be installed programmatically with
+ *     {@code sun.misc.ObjectInputFilter.Config.setObjectInputFilter(objectInputStream, filter)}, where the
+ *     filter is built with {@code sun.misc.ObjectInputFilter.Config.createFilter(pattern)}.</li>
+ * </ul>
+ * On Java 9 and later the same mechanism is the standard {@code java.io.ObjectInputFilter}, with
+ * {@code java.io.ObjectInputStream.setObjectInputFilter} for the per-stream filter and
+ * {@code java.io.ObjectInputFilter.Config} for the process-wide one.
  */
 public class SerialClassContext {
     /**
      * Path to the resource with classes for whitelist.
+     *
+     * @deprecated Filtering classes with whitelist is deprecated.
+     *     Use the Java platform security mechanism based on {@code java.io.ObjectInputFilter} instead.
+     *     See {@link SerialClassContext} for details.
      */
-    public static final String DEFAULT_WHITE_LIST_NAME = "/META-INF/SerialClassWhitelist.txt";
+    @Deprecated
+    public static final String DEFAULT_WHITE_LIST_NAME = "META-INF/SerialClassWhitelist.txt";
 
     /**
      * Path for resource with classes for blacklist.
+     *
+     * @deprecated Filtering classes with blacklist is deprecated.
+     *     Use the Java platform security mechanism based on {@code java.io.ObjectInputFilter} instead.
+     *     See {@link SerialClassContext} for details.
      */
-    public static final String DEFAULT_BLACK_LIST_NAME = "/META-INF/SerialClassBlacklist.txt";
+    @Deprecated
+    public static final String DEFAULT_BLACK_LIST_NAME = "META-INF/SerialClassBlacklist.txt";
 
     private static final Map<ClassLoader, SerialClassContext> defaultSerialContextMap =
         Collections.synchronizedMap(new WeakHashMap<>());
@@ -61,12 +97,18 @@ public class SerialClassContext {
      * Creates serial class context with a specified class loader, whitelist, and blacklist.
      * Note, the resulting class retains {@link WeakReference weak reference} to the class loader.
      *
+     * @param loader Class loader, when null uses
+     *     {@link Thread#getContextClassLoader() Thread.currentThread().getContextClassLoader()}.
      * @param whiteClasses classes for whitelist.
      * @param blackClasses classes for blacklist.
-     * @param loader Class loader, when null uses {@link Thread#getContextClassLoader() Thread.currentThread().getContextClassLoader()}.
      * @return serial class context.
      * @see #getDefaultSerialContext(ClassLoader)
+     * @deprecated Filtering classes with whitelist and blacklist is deprecated.
+     *     Use {@link #getDefaultSerialContext(ClassLoader) getDefaultSerialContext} to obtain a context
+     *     for a class loader and the Java platform security mechanism based on {@code java.io.ObjectInputFilter}
+     *     to restrict classes allowed during deserialization. See {@link SerialClassContext} for details.
      */
+    @Deprecated
     public static SerialClassContext createSerialClassContext(ClassLoader loader, Collection<String> whiteClasses, Collection<String> blackClasses) {
         return new SerialClassContext(ClassUtil.resolveContextClassLoader(loader),
             whiteClasses == null ? StringPrefixSet.ANYTHING_SET : StringPrefixSet.valueOf(whiteClasses),
@@ -75,9 +117,11 @@ public class SerialClassContext {
 
     /**
      * Returns default serial class context for the specified class loader.
-     * This method reads whitelist and blacklist from resources using {@link ClassLoader#getResources(String)}.
+     * <p>
+     * This method reads whitelist and blacklist from resources using {@link ClassLoader#getResources(String)}
+     * (whitelist and blacklist are deprecated, see {@link SerialClassContext} for details).
      * Note, the resulting class retains {@link WeakReference weak reference} to the class loader.
-     *
+     * <p/>
      * @param loader Class loader, when null uses {@link Thread#getContextClassLoader() Thread.currentThread().getContextClassLoader()}.
      * @return serial class context.
      */
@@ -127,10 +171,28 @@ public class SerialClassContext {
         this.blacklist = blacklist;
     }
 
+    /**
+     * Returns whitelist of class names.
+     *
+     * @return whitelist of class names.
+     * @deprecated Filtering classes with whitelist is deprecated.
+     *     Use the Java platform security mechanism based on {@code java.io.ObjectInputFilter} instead.
+     *     See {@link SerialClassContext} for details.
+     */
+    @Deprecated
     public List<String> getWhitelist() {
         return whitelist.getList();
     }
 
+    /**
+     * Returns blacklist of class names.
+     *
+     * @return blacklist of class names.
+     * @deprecated Filtering classes with blacklist is deprecated.
+     *     Use the Java platform security mechanism based on {@code java.io.ObjectInputFilter} instead.
+     *     See {@link SerialClassContext} for details.
+     */
+    @Deprecated
     public List<String> getBlacklist() {
         return blacklist.getList();
     }
@@ -152,7 +214,11 @@ public class SerialClassContext {
      * @param className class name.
      * @return {@code true}, if class name contained in whitelist and not contained in blacklist.
      * @throws NullPointerException if className is null.
+     * @deprecated Filtering classes with whitelist and blacklist is deprecated.
+     *     Use the Java platform security mechanism based on {@code java.io.ObjectInputFilter} instead.
+     *     See {@link SerialClassContext} for details.
      */
+    @Deprecated
     public boolean accept(String className) {
         Objects.requireNonNull(className, "className");
         if (className.startsWith(ARRAY_PREFIX))
@@ -171,7 +237,11 @@ public class SerialClassContext {
      * @param className class name.
      * @throws ClassNotFoundException if the class not contained in whitelist or contained in blacklist.
      * @throws NullPointerException   if className is null.
+     * @deprecated Filtering classes with whitelist and blacklist is deprecated.
+     *     Use the Java platform security mechanism based on {@code java.io.ObjectInputFilter} instead.
+     *     See {@link SerialClassContext} for details.
      */
+    @Deprecated
     public void check(String className) throws ClassNotFoundException {
         Objects.requireNonNull(className, "className");
         if (className.startsWith(ARRAY_PREFIX))

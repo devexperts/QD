@@ -98,12 +98,15 @@ public class QDStats {
     protected static final int KIND_IO_DATA_WRITE_RECORDS = 5;
     protected static final int KIND_IO_DATA_READ_LAGS = 6;
     protected static final int KIND_IO_DATA_WRITE_LAGS = 7;
+    protected static final int KIND_IO_DROPPED_RECORDS = 8;
+    protected static final int KIND_IO_REJECTED_SUB_LIMIT = 9;
+    protected static final int KIND_IO_REJECTED_SUB_FILTER = 10;
 
     // IO value kinds -- supports rid
-    protected static final int KIND_IO_READ_BYTES = 8;
-    protected static final int KIND_IO_WRITE_BYTES = 9;
+    protected static final int KIND_IO_READ_BYTES = 11;
+    protected static final int KIND_IO_WRITE_BYTES = 12;
 
-    protected static final int IO_EXTRA = 8; // 8 items extra
+    protected static final int IO_EXTRA = 11; // 11 items extra
     protected static final int IO_STRIDE = 2; // 2 items per record with FLAG_IO (READ_BYTES and WRITE_BYTES)
 
     // Flags for each instance of QDStats
@@ -136,6 +139,28 @@ public class QDStats {
             new SValue("IODataWriteRecords", FLAG_IO, KIND_IO_DATA_WRITE_RECORDS);
         public static final SValue IO_DATA_READ_LAGS = new SValue("IODataReadLags", FLAG_IO, KIND_IO_DATA_READ_LAGS);
         public static final SValue IO_DATA_WRITE_LAGS = new SValue("IODataWriteLags", FLAG_IO, KIND_IO_DATA_WRITE_LAGS);
+
+        /**
+         * Records dropped on agent buffer overflow, attributed to a connection:
+         * local on the agent side, peer-reported on the distributor side.
+         * The same events are counted per collector by {@link SType#DROPPED_DATA}.
+         */
+        public static final SValue IO_DROPPED_RECORDS =
+            new SValue("IODroppedRecords", FLAG_IO, KIND_IO_DROPPED_RECORDS);
+        /**
+         * Subscription records rejected by the {@code maxSub} limit, attributed to a connection:
+         * local on the agent side, peer-reported on the distributor side.
+         */
+        public static final SValue IO_REJECTED_SUB_LIMIT =
+            new SValue("IORejectedSubLimit", FLAG_IO, KIND_IO_REJECTED_SUB_LIMIT);
+        /**
+         * Subscription records rejected by the channel filters, attributed to a connection:
+         * local on the agent side, peer-reported on the distributor side.
+         * A contract served by more than one channel reports zero: its channels are additive, so
+         * each one's filter rejects what a sibling accepts.
+         */
+        public static final SValue IO_REJECTED_SUB_FILTER =
+            new SValue("IORejectedSubFilter", FLAG_IO, KIND_IO_REJECTED_SUB_FILTER);
 
         public static final SValue IO_READ_BYTES = new SValue("IOReadBytes", FLAG_IO, KIND_IO_READ_BYTES);
         public static final SValue IO_WRITE_BYTES = new SValue("IOWriteBytes", FLAG_IO, KIND_IO_WRITE_BYTES);
@@ -215,6 +240,11 @@ public class QDStats {
 
         public static final SType UNIQUE_SUB = new SType("UniqueSub", FLAG_RID | FLAG_MEM);
         public static final SType STORAGE_DATA = new SType("StorageData", FLAG_RID | FLAG_MEM);
+        /**
+         * Records dropped on agent buffer overflow, counted in a node of each agent and summed to
+         * the collector by the stats tree; a drop is counted under that agent's local lock alone.
+         * The same events are counted per connection by {@link SValue#IO_DROPPED_RECORDS}.
+         */
         public static final SType DROPPED_DATA = new SType("DroppedData", FLAG_RID | FLAG_MEM);
         public static final SType STICKY_SUB = new SType("StickySub", FLAG_RID | FLAG_MEM);
 
@@ -682,6 +712,19 @@ public class QDStats {
         stats[KIND_IO_DATA_WRITE_LAGS] += sumLag;
     }
 
+    // the status counters are cumulative totals with one writer per connection, so they are set rather than added
+    public void setIODroppedRecords(long count) {
+        stats[KIND_IO_DROPPED_RECORDS] = count;
+    }
+
+    public void setIORejectedSubLimit(long count) {
+        stats[KIND_IO_REJECTED_SUB_LIMIT] = count;
+    }
+
+    public void setIORejectedSubFilter(long count) {
+        stats[KIND_IO_REJECTED_SUB_FILTER] = count;
+    }
+
     public void updateAdded(int rid) {
         stats[KIND_ADDED + (rid + 1) * ridStride]++;
     }
@@ -1001,6 +1044,15 @@ public class QDStats {
 
         @Override
         public void updateIOWriteDataLags(long sumLag) {}
+
+        @Override
+        public void setIODroppedRecords(long count) {}
+
+        @Override
+        public void setIORejectedSubLimit(long count) {}
+
+        @Override
+        public void setIORejectedSubFilter(long count) {}
 
         @Override
         public void updateAdded(int rid) {}

@@ -37,6 +37,7 @@ import com.devexperts.util.SystemProperties;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -105,14 +106,18 @@ class MessageComposer {
         this.supportTargetRouteProtocol = supportTargetRouteProtocol;
     }
 
+    /**
+     * Releases all composed messages of the closed connection.
+     */
     synchronized void close() {
-        while (true) {
-            ComposedMessage message = queues.get(RMIQueueType.REQUEST).remove();
-            if (message == null)
-                break;
-            if (message.kind().isRequest())
-                ((RMIRequestImpl<?>) message.getObject()).setFailedState(RMIExceptionType.DISCONNECTION, null);
-            ComposedMessage.releaseComposedMessage(message);
+        for (ComposedMessageQueue queue : queues.all()) {
+            for (ComposedMessage message; (message = queue.remove()) != null; ) {
+                RMIMessageKind kind = message.kind();
+                if (kind != null && kind.isRequest()) {
+                    ((RMIRequestImpl<?>) message.getObject()).setFailedState(RMIExceptionType.DISCONNECTION, null);
+                }
+                ComposedMessage.releaseComposedMessage(message);
+            }
         }
     }
 
@@ -125,6 +130,9 @@ class MessageComposer {
     synchronized boolean retrieveRMIMessages(MessageVisitor visitor, RMIQueueType type) {
         if (type == RMIQueueType.ADVERTISE && !connection.side.hasServer())
             throw new AssertionError();
+        if (connection.closed) {
+            return false;
+        }
         ComposedMessageQueue queue = queues.get(type);
         boolean hasCapacity = queue.size() == 0 || (supportsMessagePart && queue.size() < MAX_CONCURRENT_RMI_MESSAGES);
         if (hasCapacity && hasMoreMessages(type))
@@ -599,6 +607,10 @@ class MessageComposer {
 
         ComposedMessageQueue get(RMIQueueType type) {
             return separateQueues.get(type);
+        }
+
+        Collection<ComposedMessageQueue> all() {
+            return separateQueues.values();
         }
     }
 }

@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -14,6 +14,7 @@ package com.devexperts.rmi.task;
 import com.devexperts.io.MarshallingException;
 import com.devexperts.logging.Logging;
 import com.devexperts.rmi.RMIExceptionType;
+import com.devexperts.rmi.RMIOperation;
 import com.devexperts.rmi.RMIServer;
 import com.devexperts.rmi.impl.RMITaskImpl;
 import com.devexperts.rmi.security.SecurityController;
@@ -110,6 +111,12 @@ public abstract class RMILocalService<T> extends RMIService<T> {
     }
 
     private void doAction(RMITaskImpl<T> taskImpl, Runnable action) {
+        // Do not deserialize subject and parameters for invalid operation
+        if (!isOperationProvided(taskImpl.getOperation())) {
+            taskImpl.completeExceptionally(RMIExceptionType.OPERATION_NOT_PROVIDED, null);
+            return;
+        }
+
         RMITaskImpl<?> prevTask = RMITask.THREAD_TASK.get();
         RMITask.THREAD_TASK.set(taskImpl);
         try {
@@ -142,6 +149,11 @@ public abstract class RMILocalService<T> extends RMIService<T> {
     // override this method to support channels
     protected RMIChannelSupport<T> channelSupport() {
         return null;
+    }
+
+    // override this method to avoid invoke() on unprovided operation
+    protected boolean isOperationProvided(RMIOperation<?> operation) {
+        return true; // by default, for backward-compatibility
     }
 
     /**

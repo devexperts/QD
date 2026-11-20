@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -158,15 +158,17 @@ public final class RMIServiceImplementation<T> extends RMILocalService<T> {
     public T invoke(final RMITask<T> task) throws Throwable {
         Method implMethod = getProvidingImplMethods().get(task.getOperation().getSignature());
         if (implMethod == null) {
-            // we cannot throw exception from invoke, because it is interpreted as as an APPLICATION_EXCEPTION
+            // Do not throw exception from invoke, because it is interpreted as an APPLICATION_EXCEPTION
             task.completeExceptionally(RMIExceptionType.OPERATION_NOT_PROVIDED, null);
             return null; // result is ignored, since the task is completed anyway
         }
         final Object[] parameters;
         try {
             Marshalled<Object[]> marshalledParameters = task.getRequestMessage().getParameters();
-            if (serialContext != null)
-                marshalledParameters = Marshalled.forBytes(marshalledParameters.getBytes(), marshalledParameters.getMarshaller(), serialContext);
+            if (serialContext != null) {
+                marshalledParameters = marshalledParameters.changeSerialClassContext(serialContext);
+                task.setParameters(marshalledParameters);
+            }
             parameters = marshalledParameters.getObject();
         } catch (Throwable t) {
             task.completeExceptionally(RMIExceptionType.PARAMETERS_UNMARSHALLING_ERROR, t);
@@ -192,6 +194,11 @@ public final class RMIServiceImplementation<T> extends RMILocalService<T> {
     @Override
     protected RMIChannelSupport<T> channelSupport() {
         return implementation instanceof RMIChannelSupport ? (RMIChannelSupport<T>) implementation : null;
+    }
+
+    @Override
+    protected boolean isOperationProvided(RMIOperation<?> operation) {
+        return getProvidingImplMethods().containsKey(operation.getSignature());
     }
 
     // ==================== private implementation ====================

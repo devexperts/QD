@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -236,7 +236,9 @@ public class ConnectorsMonitoringTask implements Runnable {
             stickySub += stats.getOrVoid(QDStats.SType.STICKY_SUB).getValue(QDStats.SValue.RID_SIZE);
             storage += stats.getOrVoid(QDStats.SType.STORAGE_DATA).getValue(QDStats.SValue.RID_SIZE);
             buffer += stats.getOrVoid(QDStats.SType.AGENT_DATA).getValue(QDStats.SValue.RID_SIZE);
-            totalDroppedRecords += stats.getOrVoid(QDStats.SType.DROPPED_DATA).getValue(QDStats.SValue.RID_SIZE);
+            // RID_ADDED, not RID_SIZE: closing an agent's node sets its removed count equal to its added one,
+            // so RID_SIZE loses the drops of closed agents
+            totalDroppedRecords += stats.getOrVoid(QDStats.SType.DROPPED_DATA).getValue(QDStats.SValue.RID_ADDED);
         }
         long droppedByPeriod = totalDroppedRecords - prevDropped;
         prevDropped = totalDroppedRecords;

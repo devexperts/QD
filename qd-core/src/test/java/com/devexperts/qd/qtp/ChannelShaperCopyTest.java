@@ -45,6 +45,7 @@ public class ChannelShaperCopyTest {
         source.setMinAggregationPeriod(TimePeriod.valueOf("1s"));
         source.setMaxAggregationPeriod(TimePeriod.valueOf("10s"));
         source.setWeight(42);
+        source.setMaxSub(1000);
         source.setSubscriptionFilter(QDFilter.ANYTHING);
 
         ChannelShaper copy = new ChannelShaper(source);
@@ -57,6 +58,7 @@ public class ChannelShaperCopyTest {
         assertEquals(source.getMinAggregationPeriod(), copy.getMinAggregationPeriod());
         assertEquals(source.getMaxAggregationPeriod(), copy.getMaxAggregationPeriod());
         assertEquals(source.getWeight(), copy.getWeight());
+        assertEquals(source.getMaxSub(), copy.getMaxSub());
         assertSame(source.getSubscriptionFilter(), copy.getSubscriptionFilter());
     }
 

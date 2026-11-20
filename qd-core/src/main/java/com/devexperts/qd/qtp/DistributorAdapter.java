@@ -36,8 +36,11 @@ import com.devexperts.util.LogUtil;
 import com.devexperts.util.TimePeriod;
 import com.devexperts.util.TimePeriodInfo;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -168,6 +171,19 @@ public class DistributorAdapter extends MessageAdapter implements QDFilter.Updat
     private volatile TimePeriod requestedAggregationPeriod; // null = undefined (use server default)
     // SYNC: write(local), read(none)
     private volatile TimePeriodInfo aggregationPeriodInfo = TimePeriodInfo.UNKNOWN;
+
+    private final PeerCounter peerDropped = new PeerCounter();
+    private final PeerCounter peerRejectedSubLimit = new PeerCounter();
+    private final PeerCounter peerRejectedSubFilter = new PeerCounter();
+
+    /**
+     * One counter the peer reports, per contract, as the peer's totals since this connection opened.
+     * Written on the reader thread, read by the management attributes.
+     */
+    private static class PeerCounter {
+        final AtomicLongArray totals = new AtomicLongArray(N_CONTRACTS);
+        volatile boolean reported; // SYNC: none. True once the peer has sent this counter
+    }
 
     // ------------------------- constructors -------------------------
 
@@ -424,6 +440,8 @@ public class DistributorAdapter extends MessageAdapter implements QDFilter.Updat
         for (QDContract contract : QD_CONTRACTS) {
             if (collectors[contract.ordinal()] == null)
                 continue; // don't have collector for this contract -- don't care
+            if (distributors.get(contract.ordinal()) != null)
+                continue; // distributor already created -- don't support reconfiguration
             boolean add = desc.canReceive(MessageType.forAddSubscription(contract));
             boolean remove = desc.canReceive(MessageType.forRemoveSubscription(contract));
             if (!add && !remove)
@@ -446,6 +464,11 @@ public class DistributorAdapter extends MessageAdapter implements QDFilter.Updat
             distributor.getAddedRecordProvider().setRecordListener(add ? subListener : RecordListener.VOID);
             distributor.getRemovedRecordProvider().setRecordListener(remove ? subListener : RecordListener.VOID);
         }
+        processAggregationPeriodInfo(desc);
+        processPeerCounters(desc);
+    }
+
+    private void processAggregationPeriodInfo(ProtocolDescriptor desc) {
         // Parse aggregationPeriodInfo from server's SEND DATA messages
         TimePeriodInfo result = TimePeriodInfo.UNKNOWN;
         for (QDContract contract : QD_CONTRACTS) {
@@ -459,6 +482,131 @@ public class DistributorAdapter extends MessageAdapter implements QDFilter.Updat
                 result = result.add(TimePeriodInfo.valueOf(infoStr));
         }
         aggregationPeriodInfo = result;
+    }
+
+    /**
+     * Mirrors the peer's cumulative totals from DESCRIBE_PROTOCOL into the connection's IO values
+     * and logs their growth per contract.
+     */
+    private void processPeerCounters(ProtocolDescriptor desc) {
+        long[] droppedDeltas = new long[N_CONTRACTS];
+        long[] rejectedSubLimitDeltas = new long[N_CONTRACTS];
+        long[] rejectedSubFilterDeltas = new long[N_CONTRACTS];
+        for (QDContract contract : QD_CONTRACTS) {
+            int i = contract.ordinal();
+            // the peer reports its drops on the DATA descriptor it sends
+            MessageDescriptor dataMsg = desc.getSend(MessageType.forData(contract));
+            if (dataMsg != null) {
+                droppedDeltas[i] = applyPeerCounter(i, dataMsg,
+                    ProtocolDescriptor.DROPPED_RECORDS_INFO_PROPERTY, peerDropped);
+            }
+            // and its rejections on the ADD_SUBSCRIPTION descriptor it receives
+            MessageDescriptor addSubMsg = desc.getReceive(MessageType.forAddSubscription(contract));
+            if (addSubMsg != null) {
+                rejectedSubLimitDeltas[i] = applyPeerCounter(i, addSubMsg,
+                    ProtocolDescriptor.REJECTED_SUB_LIMIT_INFO_PROPERTY, peerRejectedSubLimit);
+                rejectedSubFilterDeltas[i] = applyPeerCounter(i, addSubMsg,
+                    ProtocolDescriptor.REJECTED_SUB_FILTER_INFO_PROPERTY, peerRejectedSubFilter);
+            }
+        }
+        long droppedDelta = sum(droppedDeltas);
+        long rejectedSubLimitDelta = sum(rejectedSubLimitDeltas);
+        long rejectedSubFilterDelta = sum(rejectedSubFilterDeltas);
+        if (droppedDelta == 0 && rejectedSubLimitDelta == 0 && rejectedSubFilterDelta == 0)
+            return;
+        QDStats stats = getStats();
+        stats.setIODroppedRecords(sum(peerDropped));
+        stats.setIORejectedSubLimit(sum(peerRejectedSubLimit));
+        stats.setIORejectedSubFilter(sum(peerRejectedSubFilter));
+        logPeerCounters(droppedDeltas, rejectedSubLimitDeltas, rejectedSubFilterDeltas,
+            stats.getFullKeyProperties());
+    }
+
+    private static long sum(long[] values) {
+        long sum = 0;
+        for (long value : values) {
+            sum += value;
+        }
+        return sum;
+    }
+
+    private static long sum(PeerCounter counter) {
+        long sum = 0;
+        for (int i = 0; i < counter.totals.length(); i++) {
+            sum += counter.totals.get(i);
+        }
+        return sum;
+    }
+
+    // Returns the growth of the peer's total for one contract, 0 when absent, malformed or not above it
+    private long applyPeerCounter(int contractIndex, MessageDescriptor msg, String property,
+        PeerCounter counter)
+    {
+        String value = msg.getProperty(property);
+        if (value == null || value.isEmpty())
+            return 0; // the peer does not report this counter
+        counter.reported = true;
+        long total;
+        try {
+            total = Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            total = -1;
+        }
+        if (total < 0) {
+            log.warn("Cannot parse " + property + " counter '" + value + "'" +
+                " from " + LogUtil.hideCredentials(getRemoteHostAddress()));
+            return 0;
+        }
+        long delta = total - counter.totals.get(contractIndex);
+        if (delta <= 0)
+            return 0; // mirroring a total below the remembered one would dip the connection's IO value
+        counter.totals.set(contractIndex, total);
+        return delta;
+    }
+
+    @Override
+    public String getPeerDroppedRecordsStr() {
+        return peerCountersByContract(peerDropped);
+    }
+
+    @Override
+    public String getPeerRejectedSubLimitStr() {
+        return peerCountersByContract(peerRejectedSubLimit);
+    }
+
+    @Override
+    public String getPeerRejectedSubFilterStr() {
+        return peerCountersByContract(peerRejectedSubFilter);
+    }
+
+    private String peerCountersByContract(PeerCounter counter) {
+        return counter.reported ?
+            formatCountersByContract(counter.totals, (totals, contract) -> totals.get(contract.ordinal())) : null;
+    }
+
+    // Logs the growth the peer just reported, per contract
+    private void logPeerCounters(long[] droppedDeltas, long[] rejectedSubLimitDeltas,
+        long[] rejectedSubFilterDeltas, String keyProperties)
+    {
+        List<String> sections = new ArrayList<>(3);
+        addPeerCounters(sections, droppedDeltas, "buffer overflow - ", " records skipped");
+        addPeerCounters(sections, rejectedSubLimitDeltas, "subscription limit - ", " records rejected");
+        addPeerCounters(sections, rejectedSubFilterDeltas, "subscription filter - ", " records rejected");
+        log.error("Peer of connection [" + keyProperties + "] reported " +
+            String.join(" and ", sections) + ".");
+    }
+
+    // Adds e.g. "buffer overflow - 5 Ticker, 3 History records skipped", nothing when every delta is zero
+    private static void addPeerCounters(List<String> sections, long[] deltas, String prefix, String suffix) {
+        StringBuilder sb = new StringBuilder();
+        for (QDContract contract : QD_CONTRACTS) {
+            long delta = deltas[contract.ordinal()];
+            if (delta == 0)
+                continue;
+            sb.append(sb.length() == 0 ? prefix : ", ").append(delta).append(' ').append(contract);
+        }
+        if (sb.length() > 0)
+            sections.add(sb.append(suffix).toString());
     }
 
     @Override

@@ -22,6 +22,7 @@ import com.devexperts.connector.proto.TransportConnection;
 import com.devexperts.logging.Logging;
 import com.devexperts.qd.DataScheme;
 import com.devexperts.qd.QDCollector;
+import com.devexperts.qd.QDContract;
 import com.devexperts.qd.QDFilter;
 import com.devexperts.qd.QDHistory;
 import com.devexperts.qd.QDStream;
@@ -42,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.ToLongBiFunction;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
@@ -541,6 +543,11 @@ public abstract class MessageAdapter extends MessageConsumerAdapter implements M
         useDescribeProtocol = true;
     }
 
+    // True while the authentication handshake is composing a descriptor of its own
+    boolean isAuthenticationPreparing() {
+        return authManager != null && authManager.authenticatePreparing();
+    }
+
     protected long retrieveDescribeProtocolMessage(MessageVisitor visitor, long mask) {
         if (!hasMessageMask(mask, MessageType.DESCRIBE_PROTOCOL))
             return mask;
@@ -895,5 +902,27 @@ public abstract class MessageAdapter extends MessageConsumerAdapter implements M
             return stripe1;
         }
         return QDFilter.ANYTHING;
+    }
+
+    /**
+     * Renders a per-contract counter of {@code source} as {@code "Ticker=5, History=3"}, listing the contracts
+     * whose total is non-zero and rendering {@code "0"} when every one of them is zero, or {@code null} when
+     * {@code source} is {@code null}.
+     * The source travels apart from the counter so that a caller passes a non-capturing function,
+     * which allocates nothing per call.
+     */
+    static <T> String formatCountersByContract(T source, ToLongBiFunction<T, QDContract> counter) {
+        if (source == null)
+            return null;
+        StringBuilder sb = new StringBuilder();
+        for (QDContract contract : QDContract.values()) {
+            long value = counter.applyAsLong(source, contract);
+            if (value == 0)
+                continue;
+            if (sb.length() > 0)
+                sb.append(", ");
+            sb.append(contract).append('=').append(value);
+        }
+        return sb.length() == 0 ? "0" : sb.toString();
     }
 }

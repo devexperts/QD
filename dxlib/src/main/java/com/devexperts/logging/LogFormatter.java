@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -65,13 +65,19 @@ public class LogFormatter extends Formatter {
 
     // ============== Instance ================
     private final ThreadLocal<LocalFormatter> formatter;
+    private final boolean maskControlChars;
 
     public LogFormatter() {
-        this(TimeZone.getDefault());
+        this(TimeZone.getDefault(), true);
     }
 
     public LogFormatter(TimeZone zone) {
-        formatter = ThreadLocal.withInitial(() -> new LocalFormatter(zone));
+        this(zone, true);
+    }
+
+    public LogFormatter(TimeZone zone, boolean maskControlChars) {
+        this.formatter = ThreadLocal.withInitial(() -> new LocalFormatter(zone));
+        this.maskControlChars = maskControlChars;
     }
 
     /**
@@ -118,17 +124,26 @@ public class LogFormatter extends Formatter {
         out.append(levelChar).append(" ");
         formatter.get().appendTime(time, out);
         out.append(" ");
-        int threadPosition = out.length();
+
+        int threadStart = out.length();
         out.append("[");
         out.append(ThreadNameFormatter.formatThreadName(time, threadName));
         out.append("] ");
         out.append(loggerName, loggerName.lastIndexOf('.') + 1, loggerName.length());
         out.append(" - ");
-        int messagePosition = out.length();
+
+        int messageStart = out.length();
         msgConsumer.accept(msg, out);
+        int messageEnd = out.length();
+
+        boolean removePrefix = (messageEnd > messageStart) && (out.charAt(messageStart) == '\b');
+        if (maskControlChars) {
+            maskControlCharsInPlace(out, messageStart + (removePrefix ? 1 : 0), messageEnd);
+        }
         out.append(LINE_SEP);
-        if (out.length() > messagePosition && out.charAt(messagePosition) == '\b')
-            out.delete(threadPosition, messagePosition + 1);
+        if (removePrefix) {
+            out.delete(threadStart, messageStart + 1);
+        }
     }
 
     static char getLevelChar(Level level) {
@@ -180,6 +195,25 @@ public class LogFormatter extends Formatter {
         private void print2(int offset, int value) {
             timeBuffer[offset] = (char) ('0' + (value / 10) % 10);
             timeBuffer[offset + 1] = (char) ('0' + value % 10);
+        }
+    }
+
+    private static final boolean[] CONTROL_CHAR_LOOKUP = new boolean[0xA0];
+    
+    static {
+        for (int i = 0; i < CONTROL_CHAR_LOOKUP.length; i++) {
+            char c = (char) i;
+            if (c == '\t' || c == '\n' || c == '\r' || !Character.isISOControl(c))
+                continue;
+            CONTROL_CHAR_LOOKUP[i] = true;
+        }
+    }
+
+    static void maskControlCharsInPlace(StringBuilder buff, int start, int end) {
+        for (int i = start; i < end; i++) {
+            char c = buff.charAt(i);
+            if (c < CONTROL_CHAR_LOOKUP.length && CONTROL_CHAR_LOOKUP[c])
+                buff.setCharAt(i, '?');
         }
     }
 }

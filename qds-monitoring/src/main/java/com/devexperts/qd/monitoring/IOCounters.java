@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2024 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -26,8 +26,11 @@ import static com.devexperts.qd.monitoring.IOCounter.DATA_READ_LAGS;
 import static com.devexperts.qd.monitoring.IOCounter.DATA_READ_RECORDS;
 import static com.devexperts.qd.monitoring.IOCounter.DATA_WRITE_LAGS;
 import static com.devexperts.qd.monitoring.IOCounter.DATA_WRITE_RECORDS;
+import static com.devexperts.qd.monitoring.IOCounter.DROPPED_RECORDS;
 import static com.devexperts.qd.monitoring.IOCounter.READ_BYTES;
 import static com.devexperts.qd.monitoring.IOCounter.READ_RTTS;
+import static com.devexperts.qd.monitoring.IOCounter.REJECTED_SUB_FILTER;
+import static com.devexperts.qd.monitoring.IOCounter.REJECTED_SUB_LIMIT;
 import static com.devexperts.qd.monitoring.IOCounter.SUB_READ_RECORDS;
 import static com.devexperts.qd.monitoring.IOCounter.SUB_WRITE_RECORDS;
 import static com.devexperts.qd.monitoring.IOCounter.VALUES;
@@ -67,6 +70,12 @@ class IOCounters {
     private final SumDeltaCounter[] totals;
     String displayName;
     String displayAddress;
+
+    // Dropped and rejected-subscription figures per reporting interval: local on an agent-side
+    // connector, peer-reported on a distributor-side one.
+    private MARSNode droppedNode;
+    private MARSNode rejectedSubLimitNode;
+    private MARSNode rejectedSubFilterNode;
 
     int connectionsCount;
     long oldConnectionsClosedTotal;
@@ -258,6 +267,17 @@ class IOCounters {
             totals[DATA_READ_RECORDS].totalDelta + totals[DATA_WRITE_RECORDS].totalDelta +
                 totals[SUB_READ_RECORDS].totalDelta + totals[SUB_WRITE_RECORDS].totalDelta));
 
+        long dropped = totals[DROPPED_RECORDS].totalDelta;
+        long rejectedSubLimit = totals[REJECTED_SUB_LIMIT].totalDelta;
+        long rejectedSubFilter = totals[REJECTED_SUB_FILTER].totalDelta;
+        droppedNode = reportCount(droppedNode, dropped, "dropped",
+            "Records dropped on agent buffer overflow (local or peer-reported) per reporting interval");
+        rejectedSubLimitNode = reportCount(rejectedSubLimitNode, rejectedSubLimit, "rejected_sub_limit",
+            "Subscription records rejected by the maxSub limit (local or peer-reported) per reporting interval");
+        rejectedSubFilterNode = reportCount(rejectedSubFilterNode, rejectedSubFilter, "rejected_sub_filter",
+            "Subscription records rejected by the channel filters (local or peer-reported) per reporting interval; " +
+            "a contract served by more than one channel reports zero");
+
         // Prepare a text report if needed
         if (buff == null)
             return;
@@ -277,6 +297,28 @@ class IOCounters {
                 totals[WRITE_BYTES].formatMax(scheme, buff, "write", topW, sep);
             }
         }
+        // the root collection (name == null) leaves these out: each connector prints its own three
+        // figures below, and the two rejection counters have no endpoint figure at all
+        if (name == null)
+            return;
+        if (dropped != 0)
+            buff.append("; Dropped: ").append(format.format(dropped));
+        if (rejectedSubLimit != 0)
+            buff.append("; Rejected sub limit: ").append(format.format(rejectedSubLimit));
+        if (rejectedSubFilter != 0)
+            buff.append("; Rejected sub filter: ").append(format.format(rejectedSubFilter));
+    }
+
+    // Creates the node on the first non-zero delta: most connectors never drop or reject,
+    // and MARS never removes a node
+    private MARSNode reportCount(MARSNode countNode, long delta, String nodeName, String description) {
+        if (countNode == null) {
+            if (delta == 0 || name == null)
+                return null;
+            countNode = node.subNode(nodeName, description);
+        }
+        countNode.setDoubleValue(delta);
+        return countNode;
     }
 
     private static long rate(long delta, long elapsedTime) {

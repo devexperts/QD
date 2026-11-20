@@ -321,6 +321,15 @@ public class AgentAdapter extends MessageAdapter {
     // Last received requestedAggregationPeriod per contract (for re-resolution on bounds change).
     private final AtomicReferenceArray<TimePeriod> lastRequestedPeriod = new AtomicReferenceArray<>(N_CONTRACTS);
 
+    // Sum of the three counters as last sent, compared at the next check to tell whether anything changed.
+    // Starts at -1 so that the first descriptor after the handshake carries the counters, zero included
+    private long lastSentCounters = -1; // retrieve path only
+
+    // Written on the retrieve path, read on the examine path
+    private volatile long nextSendStatusTime; // SYNC: none
+
+    private long statusPeriod = QTPConstants.STATUS_PERIOD; // effectively final
+
     // ------------------------- constructors -------------------------
 
     /**
@@ -432,6 +441,26 @@ public class AgentAdapter extends MessageAdapter {
             return;
         }
         this.rateLimiter = rateLimiter;
+    }
+
+    @Internal
+    void setStatusPeriod(TimePeriod statusPeriod) {
+        this.statusPeriod = statusPeriod.getTime();
+    }
+
+    @Override
+    public String getDroppedRecordsStr() {
+        return formatCountersByContract(channels, AgentChannels::getDroppedRecords);
+    }
+
+    @Override
+    public String getRejectedSubLimitStr() {
+        return formatCountersByContract(channels, AgentChannels::getRejectedSubLimit);
+    }
+
+    @Override
+    public String getRejectedSubFilterStr() {
+        return formatCountersByContract(channels, AgentChannels::getRejectedSubFilter);
     }
 
     /**
@@ -693,14 +722,21 @@ public class AgentAdapter extends MessageAdapter {
     @Override
     protected void closeImpl() {
         assert Thread.holdsLock(this);
-        if (channels != null)
-            channels.close();
+        if (channels == null)
+            return;
+        // report the final totals: the connection's stats node is summed into the connector when it closes
+        setStatusCounters(channels.getDroppedRecords(), channels.getRejectedSubLimit(),
+            channels.getRejectedSubFilter());
+        channels.close();
     }
 
     @Override
     public boolean retrieveMessages(MessageVisitor visitor) {
         super.retrieveMessages(visitor);
         long mask = retrieveMask();
+        // no status update during the authentication handshake
+        if (channels != null && !isAuthenticationPreparing() && checkNeedSendStatus(System.currentTimeMillis()))
+            mask |= getMessageMask(MessageType.DESCRIBE_PROTOCOL);
         mask = retrieveDescribeProtocolMessage(visitor, mask);
         // note: addMask was previously enclosed into finally block. This could lead to StockOverflow and
         // offers no real protection, since any exception should terminate ongoing connection anyway.
@@ -753,6 +789,60 @@ public class AgentAdapter extends MessageAdapter {
             if (dataMsg != null)
                 dataMsg.setProperty(ProtocolDescriptor.AGGREGATION_PERIOD_INFO_PROPERTY, info.toString());
         }
+
+        long currentTime = System.currentTimeMillis();
+        if (currentTime >= nextSendStatusTime) {
+            // Counters go out including zero: an absent property means this side reports none.
+            // Every contract joins the sums, even one whose message this descriptor omits, because
+            // checkNeedSendStatus compares lastSentCounters against the sum over all channels
+            long droppedCounters = 0;
+            long rejectedSubLimitCounters = 0;
+            long rejectedSubFilterCounters = 0;
+            for (QDContract contract : QD_CONTRACTS) {
+                MessageDescriptor dataMsg = desc.getSend(MessageType.forData(contract));
+                MessageDescriptor addSubMsg = desc.getReceive(MessageType.forAddSubscription(contract));
+                long droppedRecords = channels.getDroppedRecords(contract);
+                long rejectedSubLimit = channels.getRejectedSubLimit(contract);
+                long rejectedSubFilter = channels.getRejectedSubFilter(contract);
+                setLong(dataMsg, ProtocolDescriptor.DROPPED_RECORDS_INFO_PROPERTY, droppedRecords);
+                setLong(addSubMsg, ProtocolDescriptor.REJECTED_SUB_LIMIT_INFO_PROPERTY, rejectedSubLimit);
+                setLong(addSubMsg, ProtocolDescriptor.REJECTED_SUB_FILTER_INFO_PROPERTY, rejectedSubFilter);
+                droppedCounters += droppedRecords;
+                rejectedSubLimitCounters += rejectedSubLimit;
+                rejectedSubFilterCounters += rejectedSubFilter;
+            }
+            //FIXME in new stats framework shall use summing lambda, statusPeriod 0 shall disable logging and sending
+            setStatusCounters(droppedCounters, rejectedSubLimitCounters, rejectedSubFilterCounters);
+            if (lastSentCounters != droppedCounters + rejectedSubLimitCounters + rejectedSubFilterCounters)
+                channels.logRejectedSub();
+            lastSentCounters = droppedCounters + rejectedSubLimitCounters + rejectedSubFilterCounters;
+            nextSendStatusTime = currentTime + statusPeriod;
+        }
+    }
+
+    private static void setLong(MessageDescriptor msg, String property, long value) {
+        if (msg != null)
+            msg.setProperty(property, Long.toString(value));
+    }
+
+    // The connection's own stats node, which the stats tree sums into the connector
+    private void setStatusCounters(long dropped, long rejectedSubLimit, long rejectedSubFilter) {
+        QDStats stats = getStats();
+        stats.setIODroppedRecords(dropped);
+        stats.setIORejectedSubLimit(rejectedSubLimit);
+        stats.setIORejectedSubFilter(rejectedSubFilter);
+    }
+
+    private boolean checkNeedSendStatus(long currentTime) {
+        if (currentTime < nextSendStatusTime)
+            return false;
+        if (channels.getDroppedRecords() + channels.getRejectedSubLimit() + channels.getRejectedSubFilter() !=
+            lastSentCounters)
+        {
+            return true;
+        }
+        nextSendStatusTime = currentTime + statusPeriod;
+        return false;
     }
 
     @Override
@@ -851,8 +941,11 @@ public class AgentAdapter extends MessageAdapter {
     @Override
     public long nextRetrieveTime(long currentTime) {
         long time = super.nextRetrieveTime(currentTime);
-        if (channels != null)
+        if (channels != null) {
             time = Math.min(time, channels.nextRetrieveTime(currentTime));
+            if (statusPeriod > 0)
+                time = Math.min(time, nextSendStatusTime);
+        }
         return time;
     }
 }

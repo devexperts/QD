@@ -57,72 +57,106 @@ public final class ProtocolDescriptor {
      * Set by both sides during initialization.
      */
     public static final String TYPE_PROPERTY = "type";
+
     /**
      * Implementation version in free text form. SHOULD NOT be used to determine compatibility or
      * supported feature set. MAY be used to work around known bugs in specific implementations.
      */
     public static final String VERSION_PROPERTY = "version";
+
     /**
      * Serialization options affecting wire format (e.g., "hs" enables EventFlags storage).
      * Parsed into {@link ProtocolOption} set. Affects message encoding and decoding.
      */
     public static final String OPT_PROPERTY = "opt";
+
     /**
      * Timestamp format for event time embedding (e.g., "millis", "seconds", "nanos").
      * Indicates whether and how event times are present in the data stream.
      */
     public static final String TIME_PROPERTY = "time";
+
     /**
      * Human-readable endpoint name for logging and diagnostics.
      * Set via endpoint configuration; helps distinguish multiple connections in the same JVM.
      */
     public static final String NAME_PROPERTY = "name";
+
     /**
      * Connection filter in {@link com.devexperts.qd.QDFilter QDFilter} syntax. MAY be used to determine
      * what data the remote side will ignore, to avoid sending it for performance reasons.
      */
     public static final String FILTER_PROPERTY = "filter";
+
     /**
      * Symbol striping filter in {@link com.devexperts.qd.QDFilter QDFilter} syntax (using SymbolStriper).
      * Coordinates symbol partitioning across connections for load distribution.
      */
     public static final String STRIPE_PROPERTY = "stripe";
+
     /**
      * Available RMI services in ServiceFilter syntax. Set on per-message descriptors
      * (RMI_ADVERTISE_SERVICES) by RMI-enabled endpoints.
      */
     public static final String SERVICES_PROPERTY = "services";
+
     /**
      * Authorization token sent from client to server (e.g., "Basic base64..." or "Bearer token").
      * Masked in logs for security; only the scheme prefix is shown in diagnostic output.
      */
     public static final String AUTHORIZATION_PROPERTY = "authorization";
+
     /**
      * Authentication challenge/response between server and client during login handshake.
      * Server sends a reason or challenge; empty string signals successful acknowledgement.
      */
     public static final String AUTHENTICATION_PROPERTY = "authentication";
+
     /**
      * RMI endpoint role identifier (e.g., "CLIENT", "SERVER").
      * Enables the remote side to determine RMI role compatibility.
      */
     public static final String RMI_PROPERTY = "rmi";
+
     /**
      * Scheme identifier for HTTP Basic authentication, used as a prefix
      * in {@link #AUTHORIZATION_PROPERTY} values.
      */
     public static final String BASIC_AUTHORIZATION = "Basic";
+
     /**
      * Client's requested data aggregation period as a {@link com.devexperts.util.TimePeriod TimePeriod}
      * string (e.g., "1s", "0.5s"). Set per message type (TICKER_DATA, STREAM_DATA, HISTORY_DATA).
      * Server clamps to its configured bounds; empty string signals reset to server default.
      */
     public static final String REQUESTED_AGGREGATION_PERIOD_PROPERTY = "requestedAggregationPeriod";
+
     /**
-     * Per-message property carrying the server's actual aggregation period as a {@link TimePeriodInfo}
+     * Property carrying the server's actual aggregation period as a {@link TimePeriodInfo}
      * JSON string: {@code {"min":1.5,"max":2.0}} (seconds with decimals).
+     * Set per message type (TICKER_DATA, STREAM_DATA, HISTORY_DATA).
      */
     public static final String AGGREGATION_PERIOD_INFO_PROPERTY = "aggregationPeriodInfo";
+
+    /**
+     * Property carrying the total number of records dropped on the sending side due to buffer overflow.
+     * Set per message type (TICKER_DATA, STREAM_DATA, HISTORY_DATA).
+     */
+    public static final String DROPPED_RECORDS_INFO_PROPERTY = "droppedRecordsInfo";
+
+    /**
+     * Property carrying the total number of subscription records rejected on the sending side
+     * due to the {@code maxSub} limit for that contract.
+     * Set per message type (*_ADD_SUBSCRIPTION).
+     */
+    public static final String REJECTED_SUB_LIMIT_INFO_PROPERTY = "rejectedSubLimitInfo";
+
+    /**
+     * Property carrying the total number of subscription records rejected on the sending side
+     * by its channel filters for that contract, zero when more than one channel serves the contract.
+     * Set per message type (*_ADD_SUBSCRIPTION).
+     */
+    public static final String REJECTED_SUB_FILTER_INFO_PROPERTY = "rejectedSubFilterInfo";
 
     private final Map<String, String> properties = new LinkedHashMap<>();
     private final IndexedMap<Integer, MessageDescriptor> send = IndexedMap.createInt(MessageDescriptor::getId);
@@ -323,6 +357,35 @@ public final class ProtocolDescriptor {
         diffMessages(send, prev.send, delta, delta.send);
         diffMessages(receive, prev.receive, delta, delta.receive);
         return delta;
+    }
+
+    /**
+     * Returns {@code true} when this delta carries nothing but the three status counters inside messages
+     * {@code prev} already described, an empty delta included, or {@code false} when {@code prev} is
+     * {@code null}.
+     */
+    boolean carriesOnlyStatusCounters(ProtocolDescriptor prev) {
+        return prev != null && endpointId == null && properties.isEmpty() &&
+            carriesOnlyStatusCounters(send, prev.send) &&
+            carriesOnlyStatusCounters(receive, prev.receive);
+    }
+
+    private static boolean carriesOnlyStatusCounters(IndexedMap<Integer, MessageDescriptor> messages,
+        IndexedMap<Integer, MessageDescriptor> prevMessages)
+    {
+        for (MessageDescriptor message : messages.values()) {
+            if (prevMessages.getByKey(message.getId()) == null)
+                return false; // a message the peer had not described before
+            for (String key : message.properties.keySet()) {
+                if (!DROPPED_RECORDS_INFO_PROPERTY.equals(key) &&
+                    !REJECTED_SUB_LIMIT_INFO_PROPERTY.equals(key) &&
+                    !REJECTED_SUB_FILTER_INFO_PROPERTY.equals(key))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static void diffMessages(IndexedMap<Integer, MessageDescriptor> newMessages,

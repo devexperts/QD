@@ -142,6 +142,8 @@ public interface DXFeedFilter {
     @Experimental
     public final class Builder {
 
+        private static final Iterable<DXFeedFilterFactory> FACTORIES = Services.createServices(DXFeedFilterFactory.class, null);
+
         private final DXEndpoint endpoint;
         private final LinkedHashMap<String, String> categories = new LinkedHashMap<>();
 
@@ -210,7 +212,7 @@ public interface DXFeedFilter {
         public DXFeedFilter build() {
             if (categories.isEmpty())
                 throw new IllegalArgumentException("No categories configured");
-            for (DXFeedFilterFactory factory : Services.createServices(DXFeedFilterFactory.class, null)) {
+            for (DXFeedFilterFactory factory : FACTORIES) {
                 DXFeedFilter filter = factory.create(this);
                 if (filter != null)
                     return filter;

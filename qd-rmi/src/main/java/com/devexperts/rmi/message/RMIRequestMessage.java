@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -142,6 +142,15 @@ public final class RMIRequestMessage<T> extends RMIMessage {
      */
     public RMIOperation<T> getOperation() {
         return operation;
+    }
+
+    /**
+     * Creates {@link RMIRequestMessage} with provided parameters.
+     * @param parameters new parameters
+     * @return new {@link RMIRequestMessage} with the specified parameters
+     */
+    public RMIRequestMessage<T> changeParameters(Marshalled<Object[]> parameters) {
+        return new RMIRequestMessage<>(requestType, operation, parameters, properties, route, target);
     }
 
     /**

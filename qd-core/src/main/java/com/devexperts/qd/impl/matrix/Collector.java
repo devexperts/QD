@@ -230,7 +230,6 @@ public abstract class Collector extends AbstractCollector implements RecordsCont
 
     final QDStats stats;
     final QDStats statsStorage;
-    final QDStats statsDropped;
 
     final Agent total; // The special agent which contains total subscription and list heads.
 
@@ -264,7 +263,7 @@ public abstract class Collector extends AbstractCollector implements RecordsCont
 
     //======================================= constructor =======================================
 
-    Collector(Builder<?> builder, boolean hasTime, boolean has_storage, boolean has_dropped) {
+    Collector(Builder<?> builder, boolean hasTime, boolean hasStorage) {
         super(builder);
         this.management = CollectorManagement.getInstance(builder.getScheme(), getContract(), builder.getStats().getFullKeyProperties());
         this.counters = management.createCounters();
@@ -277,8 +276,7 @@ public abstract class Collector extends AbstractCollector implements RecordsCont
             records[i] = scheme.getRecord(i);
 
         this.stats = builder.getStats();
-        this.statsStorage = has_storage ? stats.create(QDStats.SType.STORAGE_DATA) : null;
-        this.statsDropped = has_dropped ? stats.create(QDStats.SType.DROPPED_DATA) : null;
+        this.statsStorage = hasStorage ? stats.create(QDStats.SType.STORAGE_DATA) : null;
 
         mapper.incMaxCounter(scheme.getRecordCount());
         QDStats unique_sub_stats = stats.create(QDStats.SType.UNIQUE_SUB);
@@ -911,7 +909,10 @@ public abstract class Collector extends AbstractCollector implements RecordsCont
     // is overridden by Stream to properly support wildcards
     // is overridden by History to complain about non-history records
     protected boolean isSubAllowed(Agent agent, DataRecord record, int cipher, String symbol) {
-        return agent.filter.getUpdatedFilter().accept(contract, record, cipher, symbol);
+        if (agent.filter.getUpdatedFilter().accept(contract, record, cipher, symbol))
+            return true;
+        agent.rejectedSubFilter++;
+        return false;
     }
 
     // is overridden by History to implement subscription filtering

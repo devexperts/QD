@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2024 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -24,18 +24,19 @@ import com.devexperts.qd.ng.AbstractRecordSink;
 import com.devexperts.qd.ng.RecordBuffer;
 import com.devexperts.qd.ng.RecordCursor;
 import com.devexperts.qd.ng.RecordMode;
+import com.devexperts.qd.ng.RecordSink;
 import com.devexperts.qd.qtp.AgentAdapter;
 import com.devexperts.qd.qtp.ChannelShaper;
-import com.devexperts.qd.qtp.MessageAdapter;
 import com.devexperts.qd.qtp.MessageConnector;
 import com.devexperts.qd.qtp.MessageConnectors;
+import com.devexperts.qd.qtp.socket.ServerSocketTestHelper;
 import com.devexperts.qd.stats.QDStats;
 import com.devexperts.test.ThreadCleanCheck;
 import com.dxfeed.api.DXEndpoint;
-import com.dxfeed.api.DXFeed;
 import com.dxfeed.api.DXFeedSubscription;
 import com.dxfeed.event.market.Trade;
 import com.dxfeed.event.market.impl.TradeMapping;
+import com.dxfeed.promise.Promise;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -45,327 +46,410 @@ import org.junit.rules.Timeout;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Random;
+import java.util.Queue;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executor;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertNotNull;
 
 /**
- * Tests all types of channel shapers.
+ * Tests the subscription path of a channel in each of its configurations.
+ *
+ * <p>The first line of each test creates the one ticker channel it exercises. A server on a local port gets an
+ * adapter with this channel, and a {@code DXEndpoint} client with zero aggregation period and no permanent
+ * subscription connects to it. Each step changes the subscription or the filter of the channel and checks three
+ * things: which symbols reach the distributor, how many tasks the executor gets, and whether the data of the symbol
+ * reaches the client.
+ *
+ * <p>The configuration decides where the channel runs its filter:
+ * <ul>
+ * <li>{@code createChannel} - no executor, fast filter, {@code SUB_FILTER_AGENT}. The agent runs the filter under the
+ *     global lock on the reader thread. A filter change replaces the agent: the old agent removes the subscription,
+ *     and the new agent adds it again.
+ * <li>{@code createExecutorChannel} - executor, {@code SUB_FILTER_EXECUTOR} with a fast and a slow filter alike.
+ *     Each subscription batch queues a filter task, and this task queues one more task for the accepted symbols.
+ *     A filter change queues a reconfiguration task, and one more task if the subscription changes.
+ * <li>{@code createKeepRejectedChannel} - no executor, {@code keepRejected}, {@code SUB_FILTER_PROCESS}. The channel
+ *     runs the filter on the reader thread and keeps the rejected symbols in its rejected agent. A filter change
+ *     moves symbols between the two agents without tasks.
+ * <li>{@code createExecutorKeepRejectedChannel} - executor, {@code keepRejected}, {@code SUB_FILTER_EXECUTOR}. The
+ *     tasks are those of {@code createExecutorChannel}, and the filter task also keeps the rejected symbols in the
+ *     rejected agent.
+ * </ul>
+ *
+ * <p>The executor only queues each task. The test thread runs the tasks one at a time with {@code executeOne()}, so
+ * it controls their order and counts them.
+ *
+ * <p>The tests that depend on how the subscription is split into batches start the adapter without a connection and
+ * hand it each batch themselves, since a client may join several subscription changes into one message.
  */
 public class ChannelShaperTest {
     @Rule
-    public Timeout globalTimeout= new Timeout(60, TimeUnit.SECONDS);
+    public Timeout globalTimeout = new Timeout(60, TimeUnit.SECONDS);
+
+    // Every wait is bounded so that a wrong expectation fails at the point it is made instead of hanging until
+    // the class timeout. The bound covers a connection handshake on localhost, not a context switch: the executor
+    // here is the test thread itself
+    private static final long WAIT_TIMEOUT = 10_000;
 
     private static final DataScheme SCHEME = QDFactory.getDefaultScheme();
     private static final DataRecord RECORD = SCHEME.findRecordByName("Trade");
 
-    // ------------- symbols -------------
-
-    private static final String FAST_0 = "FAST_0";
-    private static final String FAST_THREAD = "FAST_THREAD";
-    private static final String SLOW_THREAD = "SLOW_THREAD";
-    private static final String SLOW_THREAD_2 = "SLOW_THREAD_2";
-    private static final String KEEP_REJECTED = "KEEP_REJECTED";
-    private static final String KEEP_REJECTED_2 = "KEEP_REJECTED_2";
-    private static final String KEEP_INIT_REJECTED = "KEEP_INIT_REJECTED";
-
-    private static final QDFilter FAST_0_FILTER = CompositeFilters.valueOf(FAST_0 + "*", SCHEME);
-    private static final QDFilter FAST_THREAD_FILTER = CompositeFilters.valueOf(FAST_THREAD + "*", SCHEME);
-
-    private static final QDFilter SLOW_THREAD_PRE_FILTER = CompositeFilters.valueOf(SLOW_THREAD + "*", SCHEME);
-    private static final QDFilter SLOW_THREAD_FILTER = new QDFilter(SCHEME) {
-        @Override
-        public boolean accept(QDContract contract, DataRecord record, int cipher, String symbol) {
-            return SLOW_THREAD_PRE_FILTER.accept(contract, record, cipher, symbol);
-        }
-
-        @Override
-        public String getDefaultName() {
-            return SLOW_THREAD_PRE_FILTER.toString();
-        }
-    };
-
-    private static final QDFilter KEEP_REJECTED_FILTER = CompositeFilters.valueOf(KEEP_REJECTED + "*", SCHEME);
-    private static final QDFilter KEEP_REJECTED_ONLY_FILTER = CompositeFilters.valueOf(KEEP_REJECTED, SCHEME);
-    private static final QDFilter KEEP_REJECTED_WITH_INIT_FILTER = CompositeFilters.valueOf(
-        KEEP_REJECTED + "*," + KEEP_INIT_REJECTED, SCHEME);
-
-    // ------------- data source -------------
-
     private final QDTicker ticker = QDFactory.getDefaultFactory().createTicker(SCHEME);
     private final QDDistributor distributor = ticker.distributorBuilder().build();
-    private final ArrayBlockingQueue<String> addSubQueue = new ArrayBlockingQueue<>(100);
-    private final ArrayBlockingQueue<String> remSubQueue = new ArrayBlockingQueue<>(100);
+    private final BlockingQueue<String> addSubQueue = new ArrayBlockingQueue<>(100);
+    private final BlockingQueue<String> remSubQueue = new ArrayBlockingQueue<>(100);
+    private final BlockingQueue<Runnable> executorQueue = new ArrayBlockingQueue<>(100);
     private double lastPrice = 12.34;
 
-    {
-        distributor.getAddedRecordProvider().setRecordListener(provider -> provider.retrieve(
-            new AbstractRecordSink() {
-                @Override
-                public void append(RecordCursor cursor) {
-                    addSubQueue.add(cursor.getDecodedSymbol());
-                }
-            }
-        ));
-        distributor.getRemovedRecordProvider().setRecordListener(provider -> provider.retrieve(
-            new AbstractRecordSink() {
-                @Override
-                public void append(RecordCursor cursor) {
-                    remSubQueue.add(cursor.getDecodedSymbol());
-                }
-            }
-        ));
+    private final DXFeedSubscription<Trade> subscription = new DXFeedSubscription<>(Trade.class);
+    private final BlockingQueue<Trade> incomingEventsQueue = new ArrayBlockingQueue<>(100);
 
-    }
-
-    private final ArrayBlockingQueue<Runnable> executorQueue = new ArrayBlockingQueue<>(100);
-
-    private final Executor executor = executorQueue::add;
-
-    // ------------- source connection -------------
-
-    private final int port = (100 + new Random().nextInt(100)) * 100 + 54;
     private List<MessageConnector> connectors;
-
-    // ------------- receiving data feed -------------
-
     private DXEndpoint endpoint;
-    private DXFeed feed;
-    private DXFeedSubscription<Trade> subscription = new DXFeedSubscription<>(Trade.class);
-
-    private final ArrayBlockingQueue<Trade> incomingEventsQueue = new ArrayBlockingQueue<>(100);
 
     @Before
     public void setUp() {
         ThreadCleanCheck.before();
-        connectors = MessageConnectors.createMessageConnectors(
-            MessageConnectors.applicationConnectionFactory(new TestFactory()), ":" + port);
-        MessageConnectors.startMessageConnectors(connectors);
-        // use builder to overwrite dxfeed.properties if they are used
-        endpoint = DXEndpoint.newBuilder()
-            .withProperty(DXEndpoint.DXFEED_ADDRESS_PROPERTY, "localhost:" + port)
-            .withProperty(DXEndpoint.DXFEED_AGGREGATION_PERIOD_PROPERTY, "0")
-            .withProperty("dxfeed.qd.subscribe.ticker", "")
-            .build();
-        feed = endpoint.getFeed();
-        feed.attachSubscription(subscription);
+        distributor.getAddedRecordProvider().setRecordListener(provider -> provider.retrieve(symbolsTo(addSubQueue)));
+        distributor.getRemovedRecordProvider().setRecordListener(provider -> provider.retrieve(symbolsTo(remSubQueue)));
         subscription.addEventListener(incomingEventsQueue::addAll);
     }
 
     @After
     public void tearDown() {
-        endpoint.close();
-        MessageConnectors.stopMessageConnectors(connectors);
+        if (endpoint != null)
+            endpoint.close();
+        if (connectors != null)
+            MessageConnectors.stopMessageConnectors(connectors);
         ThreadCleanCheck.after();
     }
 
+    // ------------- the channel under test -------------
+
+    private ChannelShaper createChannel(QDFilter filter) {
+        return connect(new ChannelShaper(QDContract.TICKER, null), filter);
+    }
+
+    private ChannelShaper createExecutorChannel(QDFilter filter) {
+        return connect(new ChannelShaper(QDContract.TICKER, executorQueue::add), filter);
+    }
+
+    private ChannelShaper createKeepRejectedChannel(QDFilter filter) {
+        return connect(new ChannelShaper(QDContract.TICKER, null, true), filter);
+    }
+
+    private ChannelShaper createExecutorKeepRejectedChannel(QDFilter filter) {
+        return connect(new ChannelShaper(QDContract.TICKER, executorQueue::add, true), filter);
+    }
+
+    // Starts a server whose adapter has this one channel and connects the client to it
+    private ChannelShaper connect(ChannelShaper channel, QDFilter filter) {
+        channel.setCollector(ticker);
+        channel.setSubscriptionFilter(filter);
+        String name = UUID.randomUUID().toString();
+        Promise<Integer> port = ServerSocketTestHelper.createPortPromise(name);
+        connectors = MessageConnectors.createMessageConnectors(MessageConnectors.applicationConnectionFactory(
+            stats -> new AgentAdapter(SCHEME, QDStats.VOID).initialize(channel)), ":0[name=" + name + "]");
+        MessageConnectors.startMessageConnectors(connectors);
+        // use builder to overwrite dxfeed.properties if they are used
+        endpoint = DXEndpoint.newBuilder()
+            .withProperty(DXEndpoint.DXFEED_ADDRESS_PROPERTY,
+                "localhost:" + port.await(WAIT_TIMEOUT, TimeUnit.MILLISECONDS))
+            .withProperty(DXEndpoint.DXFEED_AGGREGATION_PERIOD_PROPERTY, "0")
+            .withProperty("dxfeed.qd.subscribe.ticker", "")
+            .build();
+        endpoint.getFeed().attachSubscription(subscription);
+        return channel;
+    }
+
+    private static ChannelOnlyFilter filter(String spec) {
+        return new ChannelOnlyFilter(CompositeFilters.valueOf(spec, SCHEME), true);
+    }
+
+    private static ChannelOnlyFilter slowFilter(String spec) {
+        return new ChannelOnlyFilter(CompositeFilters.valueOf(spec, SCHEME), false);
+    }
+
+    // ------------- channel without executor -------------
+
     @Test
-    public void testChannelShaperAfterChangingFilterEventPasses() throws InterruptedException {
-        subscription.addSymbols(KEEP_INIT_REJECTED, KEEP_REJECTED);
-        assertSubAddOnly(KEEP_REJECTED);
-        ensureEventGoesThroughOn(KEEP_REJECTED);
-        keepRejectedShaper.setSubscriptionFilter(KEEP_REJECTED_WITH_INIT_FILTER);
-        ensureEventGoesThroughOn(KEEP_INIT_REJECTED);
+    public void testChannelFiltersInPlace() throws InterruptedException {
+        createChannel(filter("A*"));
+        subscription.addSymbols("B", "A");
+        assertSubAddOnly("A");
+        assertDataGoesThrough("A");
     }
 
     @Test
-    public void testChannelShaperAfterChangingFilterEventPasses2() throws InterruptedException {
-        Wrap wrap = new Wrap(KEEP_REJECTED_FILTER);
-        keepRejectedShaper.setSubscriptionFilter(wrap);
-        subscription.addSymbols(KEEP_INIT_REJECTED);
-        assertNoSubAddRemove();
-        // We have to wait for the subscription to be processed, because it will not reach the distributor
-        // (the filter will not let it through). Subscriptions create agents and the filter must be updated
-        // after the agent has been created for the update to apply. If the filter checks the subscription,
-        // it is an indirect sign that the channel has already been created.
-        wrap.await();
-        keepRejectedShaper.setSubscriptionFilter(KEEP_REJECTED_WITH_INIT_FILTER);
-        ensureEventGoesThroughOn(KEEP_INIT_REJECTED);
+    public void testChannelReplacesAgentOnFilterChange() throws InterruptedException {
+        ChannelShaper channel = createChannel(filter("A*"));
+        subscription.addSymbols("A");
+        assertSubAddOnly("A");
+        channel.setSubscriptionFilter(filter("A*"));
+        assertSubAddRemove("A"); // the old agent removes A, and the new agent adds it again
+        assertDataGoesThrough("A");
     }
 
     @Test
-    public void testChannels() throws InterruptedException {
-        // Subscribe to FAST_0 symbol that does not use executor and ensure it arrives
-        subscription.addSymbols(FAST_0);
-        assertEquals(FAST_0, addSubQueue.take());
-        assertEquals(0, addSubQueue.size());
-        // there should 1 filtering task for slowThread filter
-        executeOne();
-        assertNoTasks(); // that does not result in new tasks
+    public void testChannelUnsubscribesWhenCollectorRemoved() throws InterruptedException {
+        ChannelShaper channel = createChannel(filter("A*"));
+        subscription.addSymbols("A");
+        assertSubAddOnly("A");
+        channel.setCollector(null);
+        assertSubRemoveOnly("A");
+    }
 
-        ensureEventGoesThroughOn(FAST_0);
-        ensureEventGoesThroughOn(FAST_0); // sanity check -- fast0 symbol still works
+    // ------------- channel with executor -------------
 
-        // Subscribe to FAST_THREAD symbol
-        subscription.addSymbols(FAST_THREAD);
-        // there should be 2 tasks -- process sub with fast filter in separate thread & slow thread filtering
-        assertEquals(0, addSubQueue.size()); // nothing before task
-        executeOne(); // processed fast thread task
-        assertEquals(FAST_THREAD, addSubQueue.take());
-        executeOne(); // processed slow filter task
-        assertNoTasks(); // that does not result in new tasks
-
-        ensureEventGoesThroughOn(FAST_THREAD);
-        ensureEventGoesThroughOn(FAST_0); // sanity check -- fast0 symbol still works
-
-        // Subscribe to SLOW_THREAD symbol
-        subscription.addSymbols(SLOW_THREAD);
-        // there should 1 filtering task for slowThread filter
-        executeOne(); // that results in one more task
-        assertEquals(0, addSubQueue.size());
-        executeOne(); // that actually subscribed
-        assertEquals(SLOW_THREAD, addSubQueue.take());
-        assertNoTasks(); // and that's it
-
-        ensureEventGoesThroughOn(SLOW_THREAD);
-        ensureEventGoesThroughOn(FAST_0); // sanity check -- fast0 symbol still works
-
-        assertNoSubAddRemove(); // sanity check
-
-        // Subscribe to both KEEP_REJECTED symbols
-        // Note, that initial filter does not accept KEEP_INIT_REJECTED
-        subscription.addSymbols(KEEP_REJECTED, KEEP_REJECTED_2, KEEP_INIT_REJECTED);
-        assertSubAddOnly(KEEP_REJECTED, KEEP_REJECTED_2);
-        // there should 1 filtering task for slowThread filter
-        executeOne();
-        assertNoTasks(); // that does not result in new tasks
-
-        ensureEventGoesThroughOn(KEEP_REJECTED);
-        ensureEventGoesThroughOn(KEEP_REJECTED_2);
-
-        // Reconfigure fast_0 channel
-        fast0Shaper.setSubscriptionFilter(new Wrap(FAST_0_FILTER));
-        ensureEventGoesThroughOn(FAST_0);
-        assertNoTasks(); // it does not result in new tasks
-        assertSubAddRemove(FAST_0); // it is reconfigure via close agent/ new agent, so add/rem sub here
-        ensureEventGoesThroughOn(FAST_0); // and still works
-        assertNoTasks(); // it does not result in new tasks
-
-        // Reconfigure fast_thread channel
-        fastThreadShaper.setSubscriptionFilter(new Wrap(FAST_THREAD_FILTER));
-        ensureEventGoesThroughOn(FAST_THREAD);
-        executeOne(); // it creates one reconfiguration task to get sub snapshot and refilter
-        assertNoTasks(); // .. and it does not result in new tasks, since nothing changed
-        assertNoSubAddRemove(); // it is reconfigure via setSub, so nothing changes
-        ensureEventGoesThroughOn(FAST_THREAD); // and still works
-        assertNoTasks(); // it does not result in new tasks
-
-        // Reconfigure slow_thread channel
-        slowThreadShaper.setSubscriptionFilter(new Wrap(SLOW_THREAD_FILTER));
-        ensureEventGoesThroughOn(SLOW_THREAD);
-        executeOne(); // it creates one get sub snapshot & filter task
-        assertNoTasks(); // .. and it does not result in new tasks, since nothing changed
-        assertNoSubAddRemove(); // it is reconfigure via setSub, so nothing changes
-        ensureEventGoesThroughOn(SLOW_THREAD); // and still works
-        assertNoTasks(); // and does not result in new tasks
-
-        // Reconfigure slow_thread channel AGAIN
-        slowThreadShaper.setSubscriptionFilter(new Wrap(SLOW_THREAD_FILTER));
-        ensureEventGoesThroughOn(SLOW_THREAD);
-        assertEquals(1, executorQueue.size()); // it creates get sub snapshot & filter task
-
-        // Now subscribe to another symbol in slow thread filter
-        subscription.addSymbols(SLOW_THREAD_2);
-        // and wait until we have two pending tasks (refilter new sub and finish reconfigure)
-        long timeout = System.currentTimeMillis() + 1000;
-        while (executorQueue.size() < 2 && System.currentTimeMillis() < timeout)
-            Thread.sleep(10);
-
-        // Now execute both tasks
-        executeOne(); // the first task finishes get snapshot & filter
-        assertNoSubAddRemove(); // but nothing changes
-        executeOne(); // and the second task shall filter subscribe to SLOW_THREAD_2
-        assertNoSubAddRemove(); // but nothing yet changed
-        executeOne(); // ... and create new task to actually subscribe
-        assertEquals(SLOW_THREAD_2, addSubQueue.take()); // snapshot restored
-        assertNoTasks(); // which does not result in new tasks
+    @Test
+    public void testExecutorChannelFiltersInTask() throws InterruptedException {
+        createExecutorChannel(filter("A*"));
+        subscription.addSymbols("B");
+        executeOne(); // filter task rejects B, no follow-up task
+        assertNoTasks();
+        subscription.addSymbols("A");
+        executeOne(); // filter task accepts A and queues the subscribe task
         assertNoSubAddRemove();
+        executeOne(); // subscribe task
+        assertSubAddOnly("A");
+        assertNoTasks();
+        assertDataGoesThrough("A");
+    }
 
-        ensureEventGoesThroughOn(SLOW_THREAD); // and still works
-        ensureEventGoesThroughOn(SLOW_THREAD_2); // and still works and for new event too
-        assertNoTasks(); // and does not result in new tasks
-
-        // Now remove sub on SLOW_THREAD_2 symbol
-        subscription.removeSymbols(SLOW_THREAD_2);
-        // there should 1 filtering task for slowThread filter
-        executeOne(); // that results in one more task
-        assertEquals(0, addSubQueue.size());
-        executeOne(); // that actually removes subscription
-        assertEquals(SLOW_THREAD_2, remSubQueue.take());
-        assertNoTasks(); // and that's it
+    @Test
+    public void testExecutorChannelRunsSlowFilterInTask() throws InterruptedException {
+        createExecutorChannel(slowFilter("A*"));
+        subscription.addSymbols("A");
+        executeOne(); // filter task accepts A and queues the subscribe task
         assertNoSubAddRemove();
+        executeOne(); // subscribe task
+        assertSubAddOnly("A");
+        assertNoTasks();
+        assertDataGoesThrough("A");
+    }
 
-        ensureEventGoesThroughOn(SLOW_THREAD); // but the other symbol still works
-
-        // Now change keep rejected filter, so that KEEP_REJECT_2 is no longer accepted
-        keepRejectedShaper.setSubscriptionFilter(KEEP_REJECTED_ONLY_FILTER);
-        assertSubRemoveOnly(KEEP_REJECTED_2); // should remove sub on filtered out symbol
-        assertNoTasks(); // and no tasks
-
-        ensureEventGoesThroughOn(KEEP_REJECTED); // the other symbol still works
-
-        // Now change again to filter so that KEEP_REJECT_2 is accepted again and KEEP_INIT_REJECTED is accepted, too
-        keepRejectedShaper.setSubscriptionFilter(KEEP_REJECTED_WITH_INIT_FILTER);
-        assertSubAddOnly(KEEP_REJECTED_2, KEEP_INIT_REJECTED); // should add sub on symbols
-        assertNoTasks(); // and no tasks
-
-        // and all symbols work
-        ensureEventGoesThroughOn(KEEP_REJECTED);
-        ensureEventGoesThroughOn(KEEP_REJECTED_2);
-        ensureEventGoesThroughOn(KEEP_INIT_REJECTED);
-
-        // Now test switching to null collector on fast_0
-        fast0Shaper.setCollector(null);
-        adapter.updateChannel(fast0Shaper);
-        assertEquals(0, executorQueue.size()); // which does not result in new tasks
-        assertSubRemoveOnly(FAST_0);
-
-        // Reconfigure all channels with empty filters one by one
-
-        // Kill fast_0
-        fast0Shaper.setSubscriptionFilter(QDFilter.NOTHING);
-        assertNoTasks(); // which does not result in new tasks
-        assertNoSubAddRemove(); // it was already switched to null collector and had already unsubscribed
-
-        // Kill fast_thread
-        fastThreadShaper.setSubscriptionFilter(QDFilter.NOTHING);
-        executeOne(); // it creates one reconfiguration task that takes sub snapshot
-        executeOne(); // which creates one more task to set sub
-        assertSubRemoveOnly(FAST_THREAD);
-        assertNoTasks(); // which does not result in new tasks
-
-        // Kill slow_thread
-        slowThreadShaper.setSubscriptionFilter(QDFilter.NOTHING);
-        executeOne(); // it creates one refilter task
-        executeOne(); // and one actual subscription update task (recreated agent without sub)
-        assertSubRemoveOnly(SLOW_THREAD);
-        assertNoTasks(); // which does not result in new tasks
-
-        // Kill keep_rejected
-        keepRejectedShaper.setSubscriptionFilter(QDFilter.NOTHING);
-        assertSubRemoveOnly(KEEP_REJECTED, KEEP_REJECTED_2, KEEP_INIT_REJECTED);
-        assertNoTasks(); // which does not result in new tasks
-
-        // That's it!
-        Thread.sleep(100); // just in case... wait a bit
+    @Test
+    public void testExecutorChannelReconfiguresInOneTask() throws InterruptedException {
+        ChannelShaper channel = createExecutorChannel(filter("A*"));
+        subscribeInExecutor("A");
+        channel.setSubscriptionFilter(filter("A*"));
+        executeOne(); // reconfiguration task: the new filter accepts A, no follow-up task
+        assertNoTasks();
         assertNoSubAddRemove();
+        assertDataGoesThrough("A");
+    }
+
+    @Test
+    public void testExecutorChannelRemovesRejectedSymbolInSecondTask() throws InterruptedException {
+        ChannelShaper channel = createExecutorChannel(filter("A*"));
+        subscribeInExecutor("A");
+        channel.setSubscriptionFilter(filter("B*"));
+        executeOne(); // reconfiguration task: the new filter rejects A, so it queues the unsubscribe task
+        assertNoSubAddRemove();
+        executeOne(); // unsubscribe task
+        assertSubRemoveOnly("A");
+        assertNoTasks();
+    }
+
+    @Test
+    public void testExecutorChannelUnsubscribesInTwoTasks() throws InterruptedException {
+        createExecutorChannel(filter("A*"));
+        subscribeInExecutor("A");
+        subscription.removeSymbols("A");
+        executeOne(); // filter task accepts the removal of A and queues the unsubscribe task
+        assertNoSubAddRemove();
+        executeOne(); // unsubscribe task
+        assertSubRemoveOnly("A");
+        assertNoTasks();
+    }
+
+    // ------------- channel that keeps rejected subscription -------------
+
+    @Test
+    public void testKeepRejectedChannelReturnsRejectedSymbolWhenFilterWidens() throws InterruptedException {
+        ChannelShaper channel = createKeepRejectedChannel(filter("A*"));
+        subscription.addSymbols("B", "A");
+        assertSubAddOnly("A");
+        channel.setSubscriptionFilter(filter("A*,B"));
+        assertSubAddOnly("B");
+        assertDataGoesThrough("B");
+    }
+
+    @Test
+    public void testKeepRejectedChannelReturnsSymbolWhenNothingWasAccepted() throws InterruptedException {
+        ChannelOnlyFilter initialFilter = filter("A*");
+        ChannelShaper channel = createKeepRejectedChannel(initialFilter);
+        subscription.addSymbols("B");
+        // B never reaches the distributor, so only the filter shows that the channel has received it
+        initialFilter.awaitFirstAccept(WAIT_TIMEOUT);
+        channel.setSubscriptionFilter(filter("A*,B"));
+        assertSubAddOnly("B");
+        assertDataGoesThrough("B");
+    }
+
+    @Test
+    public void testKeepRejectedChannelReturnsSymbolRemovedByNarrowerFilter() throws InterruptedException {
+        ChannelShaper channel = createKeepRejectedChannel(filter("A*"));
+        subscription.addSymbols("A", "A2");
+        assertSubAddOnly("A", "A2");
+        channel.setSubscriptionFilter(filter("A"));
+        assertSubRemoveOnly("A2");
+        assertDataGoesThrough("A");
+        channel.setSubscriptionFilter(filter("A*"));
+        assertSubAddOnly("A2");
+        assertDataGoesThrough("A2");
+    }
+
+    // ------------- channel with executor that keeps rejected subscription -------------
+
+    @Test
+    public void testExecutorKeepRejectedChannelReturnsRejectedSymbolWhenFilterWidens() throws InterruptedException {
+        ChannelShaper channel = createExecutorKeepRejectedChannel(filter("A*"));
+        // Subscribe to A to create the agent (part of setup)
+        subscribeInExecutor("A");
+
+        // Subscribe to B below is rejected in one task
+        subscription.addSymbols("B");
+        executeOne(); // filter task rejects B and keeps it in the rejected agent, no follow-up task
+        assertNoTasks();
+        assertNoSubAddRemove();
+        channel.setSubscriptionFilter(filter("A*,B"));
+        executeOne(); // reconfiguration task: the new filter accepts B, so it queues the subscribe task
+        assertNoSubAddRemove();
+        executeOne(); // subscribe task
+        assertSubAddOnly("B");
+        assertNoTasks();
+        assertDataGoesThrough("B");
+    }
+
+    // ------------- subscription batches handed to the adapter -------------
+
+    @Test
+    public void testExecutorChannelMergesSingleSymbolBatchesIntoOneAction() throws InterruptedException {
+        AgentAdapter adapter = startAdapter(new ChannelShaper(QDContract.TICKER, executorQueue::add), filter("A*"));
+        String[] symbols = symbols("A", 100);
+        for (String symbol : symbols) {
+            addSub(adapter, symbol);
+        }
+        // The first batch schedules the queue, and every later batch merges into the action still waiting in it
+        assertEquals("tasks", 2, executeAll()); // filter task, then subscribe task
+        assertSubAddOnly(symbols);
+    }
+
+    @Test
+    public void testExecutorChannelMergesRemovalsIntoOneActionAfterAdditions() throws InterruptedException {
+        AgentAdapter adapter = startAdapter(new ChannelShaper(QDContract.TICKER, executorQueue::add), filter("A*"));
+        String[] symbols = symbols("A", 10);
+        String[] removed = Arrays.copyOf(symbols, 5);
+        for (String symbol : symbols) {
+            addSub(adapter, symbol);
+        }
+        for (String symbol : removed) {
+            removeSub(adapter, symbol);
+        }
+        // The additions merge into one action and the removals into another, each a filter task and a change task
+        assertEquals("tasks", 4, executeAll());
+        // Applied before the additions, a removal would find nothing to remove and its symbol would stay subscribed
+        Set<String> kept = new HashSet<>(Arrays.asList(symbols));
+        Arrays.asList(removed).forEach(kept::remove);
+        for (String symbol : symbols) {
+            assertEquals(symbol + " subscribed", kept.contains(symbol), isSubscribed(symbol));
+        }
+        assertEquals(new HashSet<>(Arrays.asList(symbols)), takeSymbols(addSubQueue, symbols.length));
+        assertSubRemoveOnly(removed);
+    }
+
+    @Test
+    public void testKeepRejectedChannelAtMaxSubDropsRejectedSymbol() throws InterruptedException {
+        ChannelShaper channel = new ChannelShaper(QDContract.TICKER, null, true);
+        channel.setMaxSub(1);
+        AgentAdapter adapter = startAdapter(channel, filter("A*"));
+        addSub(adapter, "B"); // the filter rejects B, and the rejected agent keeps it
+        addSub(adapter, "C"); // the rejected agent already holds maxSub symbols, so the limit rejects C
+        assertEquals("Ticker=1", adapter.getRejectedSubLimitStr());
+        channel.setSubscriptionFilter(filter("A*,B,C"));
+        assertSubAddOnly("B");
+    }
+
+    // ------------- steps and checks -------------
+
+    // Starts an adapter with this one channel and no connection. Each call of addSub or removeSub then hands the
+    // channel exactly one batch, while a client may join several subscription changes into one message
+    private AgentAdapter startAdapter(ChannelShaper channel, QDFilter filter) {
+        channel.setCollector(ticker);
+        channel.setSubscriptionFilter(filter);
+        AgentAdapter adapter = new AgentAdapter(SCHEME, QDStats.VOID).initialize(channel);
+        adapter.start();
+        return adapter;
+    }
+
+    private static void addSub(AgentAdapter adapter, String symbol) {
+        RecordBuffer sub = oneSymbol(symbol);
+        adapter.processTickerAddSubscription(sub);
+        sub.release();
+    }
+
+    private static void removeSub(AgentAdapter adapter, String symbol) {
+        RecordBuffer sub = oneSymbol(symbol);
+        adapter.processTickerRemoveSubscription(sub);
+        sub.release();
+    }
+
+    private static RecordBuffer oneSymbol(String symbol) {
+        RecordBuffer sub = RecordBuffer.getInstance(RecordMode.SUBSCRIPTION);
+        sub.add(RECORD, PentaCodec.INSTANCE.encode(symbol), symbol);
+        return sub;
+    }
+
+    private static String[] symbols(String prefix, int count) {
+        String[] symbols = new String[count];
+        for (int i = 0; i < count; i++) {
+            symbols[i] = prefix + i;
+        }
+        return symbols;
+    }
+
+    private boolean isSubscribed(String symbol) {
+        return ticker.isSubscribed(RECORD, PentaCodec.INSTANCE.encode(symbol), symbol, 0);
+    }
+
+    // A task queues its follow-up before it returns, so an empty queue means the channel has no work left
+    private int executeAll() {
+        int count = 0;
+        for (Runnable task; (task = executorQueue.poll()) != null; count++) {
+            task.run();
+        }
+        return count;
+    }
+
+    private void subscribeInExecutor(String symbol) throws InterruptedException {
+        subscription.addSymbols(symbol);
+        executeOne(); // filter task
+        executeOne(); // subscribe task
+        assertSubAddOnly(symbol);
+        assertNoTasks();
+    }
+
+    private static <T> T take(BlockingQueue<T> queue) throws InterruptedException {
+        T item = queue.poll(WAIT_TIMEOUT, TimeUnit.MILLISECONDS);
+        assertNotNull("nothing arrived in " + WAIT_TIMEOUT + " ms", item);
+        return item;
     }
 
     private void assertNoTasks() {
-        assertEquals(0, executorQueue.size());
+        assertEquals("pending executor tasks", 0, executorQueue.size());
     }
 
     private void executeOne() throws InterruptedException {
-        executorQueue.take().run();
+        take(executorQueue).run();
     }
 
-    private void ensureEventGoesThroughOn(String symbol) throws InterruptedException {
+    private void assertDataGoesThrough(String symbol) throws InterruptedException {
         RecordBuffer buf = RecordBuffer.getInstance(RecordMode.DATA);
         RecordCursor cur = buf.add(RECORD, PentaCodec.INSTANCE.encode(symbol), symbol);
         TradeMapping m = RECORD.getMapping(TradeMapping.class);
@@ -374,33 +458,34 @@ public class ChannelShaperTest {
         distributor.process(buf);
         buf.release();
 
-        Trade trade = incomingEventsQueue.take();
-        assertTrue("has event", trade != null);
+        Trade trade = take(incomingEventsQueue);
         assertEquals("symbol", symbol, trade.getEventSymbol());
         assertEquals("price", lastPrice, trade.getPrice(), 0.00001);
         assertEquals("no more event", 0, incomingEventsQueue.size());
     }
 
     private void assertSubAddRemove(String symbol) throws InterruptedException {
-        assertEquals(symbol, addSubQueue.take());
-        assertEquals(symbol, remSubQueue.take());
+        assertEquals(symbol, take(addSubQueue));
+        assertEquals(symbol, take(remSubQueue));
         assertNoSubAddRemove();
     }
 
     private void assertSubAddOnly(String... symbols) throws InterruptedException {
-        Set<String> added = new HashSet<>();
-        for (String symbol : symbols)
-            added.add(addSubQueue.take());
-        assertEquals(new HashSet<>(Arrays.asList(symbols)), added);
+        assertEquals(new HashSet<>(Arrays.asList(symbols)), takeSymbols(addSubQueue, symbols.length));
         assertNoSubAddRemove();
     }
 
     private void assertSubRemoveOnly(String... symbols) throws InterruptedException {
-        Set<String> removed = new HashSet<>();
-        for (String symbol : symbols)
-            removed.add(remSubQueue.take());
-        assertEquals(new HashSet<>(Arrays.asList(symbols)), removed);
+        assertEquals(new HashSet<>(Arrays.asList(symbols)), takeSymbols(remSubQueue, symbols.length));
         assertNoSubAddRemove();
+    }
+
+    private static Set<String> takeSymbols(BlockingQueue<String> queue, int count) throws InterruptedException {
+        Set<String> symbols = new HashSet<>();
+        for (int i = 0; i < count; i++) {
+            symbols.add(take(queue));
+        }
+        return symbols;
     }
 
     private void assertNoSubAddRemove() {
@@ -408,75 +493,13 @@ public class ChannelShaperTest {
         assertEquals(0, remSubQueue.size());
     }
 
-    private TestAdapter adapter;
-
-    private class TestFactory implements MessageAdapter.Factory {
-        @Override
-        public MessageAdapter createAdapter(QDStats stats) {
-            return adapter = new TestAdapter();
-        }
+    private static RecordSink symbolsTo(Queue<String> queue) {
+        return new AbstractRecordSink() {
+            @Override
+            public void append(RecordCursor cursor) {
+                queue.add(cursor.getDecodedSymbol());
+            }
+        };
     }
 
-    // ------------- channel shapers -------------
-
-    private final ChannelShaper fast0Shaper;
-    private final ChannelShaper fastThreadShaper;
-    private final ChannelShaper slowThreadShaper;
-    private final ChannelShaper keepRejectedShaper;
-
-    {
-        fast0Shaper = new ChannelShaper(QDContract.TICKER, null);
-        fast0Shaper.setCollector(ticker);
-        fast0Shaper.setSubscriptionFilter(FAST_0_FILTER);
-
-        fastThreadShaper = new ChannelShaper(QDContract.TICKER, executor);
-        fastThreadShaper.setCollector(ticker);
-        fastThreadShaper.setSubscriptionFilter(FAST_THREAD_FILTER);
-
-        slowThreadShaper = new ChannelShaper(QDContract.TICKER, executor);
-        slowThreadShaper.setCollector(ticker);
-        slowThreadShaper.setSubscriptionFilter(SLOW_THREAD_FILTER);
-
-        keepRejectedShaper = new ChannelShaper(QDContract.TICKER, null, true);
-        keepRejectedShaper.setCollector(ticker);
-        keepRejectedShaper.setSubscriptionFilter(KEEP_REJECTED_FILTER);
-    }
-
-    private class TestAdapter extends AgentAdapter {
-        private TestAdapter() {
-            super(SCHEME, QDStats.VOID);
-            // three channels for 3 different modes with 3 different symbols as filters
-            initialize(fast0Shaper, fastThreadShaper, slowThreadShaper, keepRejectedShaper);
-        }
-    }
-
-    private static class Wrap extends QDFilter {
-        private final QDFilter delegate;
-        private final CountDownLatch latch = new CountDownLatch(1);
-
-        private Wrap(QDFilter delegate) {
-            super(SCHEME);
-            this.delegate = delegate;
-        }
-
-        @Override
-        public boolean accept(QDContract contract, DataRecord record, int cipher, String symbol) {
-            latch.countDown();
-            return delegate.accept(contract, record, cipher, symbol);
-        }
-
-        @Override
-        public boolean isFast() {
-            return delegate.isFast();
-        }
-
-        @Override
-        public String getDefaultName() {
-            return delegate.toString();
-        }
-
-        public void await() throws InterruptedException {
-            latch.await();
-        }
-    }
 }

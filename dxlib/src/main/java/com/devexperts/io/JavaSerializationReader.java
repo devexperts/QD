@@ -78,7 +78,7 @@ class JavaSerializationReader implements ObjectSerializationReader {
         }
 
         @Override
-        @SuppressWarnings("rawtypes")
+        @SuppressWarnings({"rawtypes", "deprecation"}) // whitelist/blacklist check is deprecated, but still enforced
         protected Class resolveClass(ObjectStreamClass desc) throws IOException, ClassNotFoundException {
             if (ClassUtil.isPrimitiveType(desc.getName()))
                 return ClassUtil.getTypeClass(desc.getName(), null);
@@ -93,6 +93,19 @@ class JavaSerializationReader implements ObjectSerializationReader {
                 // try super implementation
             }
             return super.resolveClass(desc);
+        }
+
+        @Override
+        @SuppressWarnings({"rawtypes", "deprecation"}) // whitelist/blacklist check is deprecated, but still enforced
+        protected Class resolveProxyClass(String[] interfaces) throws IOException, ClassNotFoundException {
+            for (String name : interfaces) {
+                try {
+                    serialContext.check(name);
+                } catch (ClassNotFoundException e) {
+                    throw new InvalidClassException(e.getMessage());
+                }
+            }
+            return super.resolveProxyClass(interfaces);
         }
     }
 }

@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -100,6 +100,9 @@ final class Agent extends AbstractAgent {
      * It is cleared when rehash and refilter completes.
      */
     boolean reducedSub; // SYNC: rw(global+local)
+
+    // Total subscription records rejected by the agent's filter, counted by the collector
+    volatile long rejectedSubFilter; // SYNC: write(global), read(none)
 
     // SYNC: global+local (local is virtually held due to confinement in creating thread)
     Agent(Collector collector, int number, Builder builder, QDStats stats) {
@@ -433,6 +436,11 @@ final class Agent extends AbstractAgent {
     @Override
     public long getDroppedRecords() {
         return buffer == null ? 0 : buffer.getDroppedRecords();
+    }
+
+    @Override
+    public long getRejectedSubFilter() {
+        return rejectedSubFilter;
     }
 
     // ========== Debugging ==========

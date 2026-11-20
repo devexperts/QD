@@ -314,14 +314,16 @@ public class BinaryQTPParser extends AbstractQTPParser {
         }
         if (log.debugEnabled())
             log.debug("DESCRIBE_PROTOCOL on-wire:\n" + delta);
+        ProtocolDescriptor prev = protocolDescriptor;
         protocolDescriptor = ProtocolDescriptor.newPeerProtocolDescriptor(protocolDescriptor);
         protocolDescriptor.mergeFrom(delta);
         ProtocolDescriptor desc = applyReadAs(protocolDescriptor);
         // MIND THE BUG: [QD-808] Event flags are not sent immediately after connection establishment (random effect)
         // NOTE: MUST INVOKE onDescribeProtocol first
         onDescribeProtocol(desc);
-        // then pass it to consumer
-        consumer.processDescribeProtocol(desc, true);
+        // then pass it to consumer; a delta of the peer's periodic status report describes no
+        // protocol change worth a log line, and its figures are reported by the consumer itself
+        consumer.processDescribeProtocol(desc, !delta.carriesOnlyStatusCounters(prev));
     }
 
     /**

@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -107,8 +107,10 @@ class NioWriter {
     synchronized void doSelect(ByteBuffer buffer) throws IOException, ClosedSelectorException {
         boolean restoreSelectState = true;
         try {
-            int count = 0;
             while (!core.isClosed()) {
+                int count = selector.keys().size();
+                counters.registeredSockets = count;
+
                 if (count == 0 && connectionsToRegister.isEmpty() && keysToCancel.isEmpty()) {
                     // trying to exit
                     isSelecting.set(false);
@@ -121,8 +123,7 @@ class NioWriter {
                 }
 
                 count += registerNew();
-                count -= deregisterOld();
-                counters.registeredSockets = selector.keys().size();
+                count -= deregisterOld(); // selector.keys() will be reduced only on the next select() call
 
                 if (count == 0) {
                     selector.selectNow(); // in order to merely clear selector's cancelledKeys
@@ -139,7 +140,6 @@ class NioWriter {
                     // select was woken up (there was request to wake it up while it was selecting)
                     counters.wakeupTime.addMeasurement(selectedNanoTime - wakeupRequestNanoTime);
                 }
-                counters.registeredSockets = selector.keys().size();
                 counters.totalSelectedSockets += selector.selectedKeys().size();
 
                 // Process selected keys
@@ -193,7 +193,8 @@ class NioWriter {
                     connection.shouldDeregisterWrite = false;
                     continue;
                 }
-                connection.channel.register(selector, SelectionKey.OP_WRITE, connection); // a CancelledKeyException here may never be thrown and it may only mean a bug in the code        count++;
+                // a CancelledKeyException here may never be thrown and it may only mean a bug in the code
+                connection.channel.register(selector, SelectionKey.OP_WRITE, connection);
                 count++;
             } catch (ClosedChannelException e) {
                 connection.close();
@@ -239,10 +240,12 @@ class NioWriter {
                             }
                         } else { // not all data has been written or the task was closed
                             connectionsToRegister.offer(connection);
-                            if (isSelecting.getAndSet(true)) // someone is already selecting
+                            connection = null; // allow GC if doSelect() runs for a long time
+                            if (isSelecting.getAndSet(true)) { // someone is already selecting
                                 selectorWakeup();
-                            else // we will select
+                            } else { // we will select
                                 doSelect(buffer);
+                            }
                         }
                         break;
                     }

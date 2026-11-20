@@ -25,14 +25,15 @@ import java.util.concurrent.Executor;
 /**
  * This class represents configuration of a single data channel within {@link AgentAdapter}.
  * It includes contract, collector, keep rejected flag, subscription filter, data filter, relative weight,
- * and aggregation period.
+ * aggregation period, and maximal subscription size.
  * Each channel may specify executor to be used for subscription processing (i.e. filtering) -
  * it is required when subscription filtering is a heavy operation (e.g. requires database access).
  *
  * <p> Channel may change its parameters except for contract, subscription executor, and keep reject flag,
  * to new values anytime.
- * The changes of data filter, weight or aggregation period are immediately effective
- * and do not require re-creation of agent (i.e. no interruption of data stream happens).
+ * The changes of data filter, weight, aggregation period or maximal subscription size are
+ * immediately effective and do not require re-creation of agent (i.e. no interruption of data
+ * stream happens).
  * The changes of collector or subscription filter require re-creation of agent which
  * result with brief data stream interruption. The re-creation of agent will happen
  * upon data or subscription message processing; it can be forced via invocation of
@@ -75,6 +76,7 @@ public class ChannelShaper implements Cloneable {
     private volatile RecordFilter dataFilter;
     private volatile int weight = 1;
     private volatile long aggregationPeriod;
+    private volatile int maxSub; // 0 = no limit
 
     // null = unset; the connector-level bound applies during resolution
     private volatile TimePeriod defaultAggregationPeriod = null;
@@ -146,6 +148,7 @@ public class ChannelShaper implements Cloneable {
         this.dataFilter = source.dataFilter;
         this.weight = source.weight;
         this.aggregationPeriod = source.aggregationPeriod;
+        this.maxSub = source.maxSub;
         this.defaultAggregationPeriod = source.defaultAggregationPeriod;
         this.minAggregationPeriod = source.minAggregationPeriod;
         this.maxAggregationPeriod = source.maxAggregationPeriod;
@@ -413,6 +416,38 @@ public class ChannelShaper implements Cloneable {
         validateAggregationPeriod(maxAggregationPeriod);
         this.maxAggregationPeriod = maxAggregationPeriod;
         resolveAggregationPeriod();
+    }
+
+    /**
+     * Returns the maximal subscription size of this channel, or zero when it is not limited.
+     */
+    public int getMaxSub() {
+        return maxSub;
+    }
+
+    /**
+     * Sets the maximal subscription size of this channel in (record, symbol) pairs, the unit of the
+     * agent's subscription size. Zero means no limit, and the change applies to subscription
+     * received after it.
+     *
+     * <p>The limit is approximate. The channel checks it once per arriving subscription batch, and
+     * subscription that a widening dynamic filter moves back from the rejected agent is not checked
+     * at all, so the channel can exceed {@code maxSub} in both cases. Subscription the channel filter
+     * rejects does not count against the limit, and removals are never rejected.
+     *
+     * <p>A batched {@code setSubscription} arrives as the additions ahead of the removals they
+     * replace, so the channel holds the old and the new set at once and checks the limit on that
+     * peak. A client keeping its subscription within half of {@code maxSub} stays under the limit,
+     * while a client given the whole {@code maxSub} as its budget reaches the limit on its first
+     * full resubscription.
+     *
+     * @throws IllegalArgumentException if {@code maxSub} is negative
+     */
+    public void setMaxSub(int maxSub) {
+        if (maxSub < 0)
+            throw new IllegalArgumentException("MaxSub is negative: " + maxSub);
+        this.maxSub = maxSub;
+        // no need to reconfigure -- the channel reads the limit from here once per subscription batch
     }
 
     private void reconfigureIfNeeded() {

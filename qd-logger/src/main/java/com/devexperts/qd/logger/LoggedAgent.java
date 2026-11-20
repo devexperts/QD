@@ -222,4 +222,9 @@ public class LoggedAgent extends LoggedRecordProvider implements QDAgent {
     public long getDroppedRecords() {
         return delegate.getDroppedRecords();
     }
+
+    @Override
+    public long getRejectedSubFilter() {
+        return delegate.getRejectedSubFilter();
+    }
 }

@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -92,7 +92,7 @@ public abstract class RMITask<T> {
 
     // ==================== private instance fields ====================
 
-    private final RMIRequestMessage<T> requestMessage;
+    private volatile RMIRequestMessage<T> requestMessage;
 
     private RMITaskCancelListener cancelListener = DEFAULT_CANCEL_LISTENER; // guarded by this
 
@@ -492,7 +492,7 @@ public abstract class RMITask<T> {
 
     /**
      * Returns <code>true</code> if this is an inner task processed within the {@link RMIChannel channel}.
-     * @return <code>true</code> if this is an inner task  task processed within the {@link RMIChannel channel}.
+     * @return <code>true</code> if this is an inner task processed within the {@link RMIChannel channel}.
      */
     public boolean isNestedTask() {
         return getChannel().getOwner() != this;
@@ -543,6 +543,10 @@ public abstract class RMITask<T> {
         state = RMITaskState.SUSPENDED;
         cancelListener = new RMITaskCancelListenerImpl(getTaskCancelListener(this.cancelListener), listener);
         return true;
+    }
+
+    void setParameters(Marshalled<Object[]> parameters) {
+        requestMessage = requestMessage.changeParameters(parameters);
     }
 
     // ==================== protected constructor ====================

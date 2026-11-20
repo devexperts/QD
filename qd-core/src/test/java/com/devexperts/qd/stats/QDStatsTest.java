@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2024 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -27,6 +27,9 @@ public class QDStatsTest {
     private static final QDStats.SType BOX = new QDStats.SType("Box", QDStats.FLAG_IO | QDStats.FLAG_RID);
     private static final QDStats.SType APPLE = new QDStats.SType("Apple", QDStats.FLAG_IO | QDStats.FLAG_RID);
     private static final QDStats.SType ORANGE = new QDStats.SType("Orange", QDStats.FLAG_IO | QDStats.FLAG_RID);
+
+    private static final QDStats.SType MEM_BOX = new QDStats.SType("MemBox", QDStats.FLAG_MEM | QDStats.FLAG_RID);
+    private static final QDStats.SType MEM_APPLE = new QDStats.SType("MemApple", QDStats.FLAG_MEM | QDStats.FLAG_RID);
 
     private static final QDStats.SValue VALUE = QDStats.SValue.IO_READ_BYTES;
 
@@ -668,6 +671,31 @@ public class QDStatsTest {
         updateValue(orange, 1);
 
         assertEquals(1, root.get(APPLE).getValue(VALUE));
+    }
+
+    @Test
+    public void testClosedNodeKeepsAddedAndLosesSize() {
+        // Any
+        //   MemBox
+        //     MemApple1
+        //     MemApple2
+        QDStats root = new QDStats(QDStats.SType.ANY);
+        QDStats box = root.create(MEM_BOX);
+        QDStats apple1 = box.create(MEM_APPLE, "n=apple1");
+        QDStats apple2 = box.create(MEM_APPLE, "n=apple2");
+
+        apple1.updateAdded(0);
+        apple2.updateAdded(0);
+        apple2.updateAdded(0);
+
+        assertEquals(3, root.get(MEM_APPLE).getValue(QDStats.SValue.RID_ADDED));
+        assertEquals(3, root.get(MEM_APPLE).getValue(QDStats.SValue.RID_SIZE));
+
+        // closing a node equates its removed counter to its added one
+        apple2.close();
+
+        assertEquals(3, root.get(MEM_APPLE).getValue(QDStats.SValue.RID_ADDED));
+        assertEquals(1, root.get(MEM_APPLE).getValue(QDStats.SValue.RID_SIZE));
     }
 
     private void updateValue(QDStats stats, long value) {

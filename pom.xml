@@ -16,7 +16,7 @@
     <groupId>com.devexperts.qd</groupId>
     <artifactId>QD</artifactId>
     <packaging>pom</packaging>
-    <version>3.357</version>
+    <version>3.358</version>
 
     <inceptionYear>2002</inceptionYear>
     <organization>
@@ -514,6 +514,7 @@
                     <redirectTestOutputToFile>true</redirectTestOutputToFile>
                     <systemPropertyVariables>
                         <com.devexperts.rmi.removeStackTraces>false</com.devexperts.rmi.removeStackTraces>
+                        <com.devexperts.io.Marshalled.forceDeserializeForLogging>true</com.devexperts.io.Marshalled.forceDeserializeForLogging>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>

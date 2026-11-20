@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -49,6 +49,7 @@ public class MessageAdapterConnectionFactory extends ApplicationConnectionFactor
         SystemProperties.getProperty("com.devexperts.connector.proto.heartbeatTimeout", "2m"));
     private static final TimePeriod INITIAL_HEARTBEAT_PERIOD = TimePeriod.valueOf(
         SystemProperties.getProperty(MessageAdapterConnection.class, "initialHeartbeatPeriod", ".5s"));
+    private static final TimePeriod DEFAULT_STATUS_PERIOD = TimePeriod.valueOf(QTPConstants.STATUS_PERIOD);
 
     private MessageAdapter.ConfigurableFactory factory;
 
@@ -62,6 +63,7 @@ public class MessageAdapterConnectionFactory extends ApplicationConnectionFactor
     private TimePeriod heartbeatPeriod = DEFAULT_HEARTBEAT_PERIOD;
     private TimePeriod heartbeatTimeout = DEFAULT_HEARTBEAT_TIMEOUT;
     private TimePeriod initialHeartbeatPeriod = INITIAL_HEARTBEAT_PERIOD;
+    private TimePeriod statusPeriod = DEFAULT_STATUS_PERIOD;
 
     @SuppressWarnings("unchecked")
     public <T> T getEndpoint(Class<T> endpointClass) {
@@ -91,6 +93,7 @@ public class MessageAdapterConnectionFactory extends ApplicationConnectionFactor
         adapter.setAuthRealm(authRealm);
         if (adapter instanceof AgentAdapter) {
             ((AgentAdapter) adapter).setRateLimiter(RateLimiter.valueOf(getRateLimit()));
+            ((AgentAdapter) adapter).setStatusPeriod(statusPeriod);
         }
         return new MessageAdapterConnection(adapter, this, transportConnection);
     }
@@ -238,6 +241,21 @@ public class MessageAdapterConnectionFactory extends ApplicationConnectionFactor
         if (initialHeartbeatPeriod.getTime() <= 0)
             throw new IllegalArgumentException("cannot be negative or zero");
         this.initialHeartbeatPeriod = initialHeartbeatPeriod;
+    }
+
+    /**
+     * Returns the period at which this connection reports its violation stats.
+     *
+     * @see QTPConstants#STATUS_PERIOD
+     */
+    public TimePeriod getStatusPeriod() {
+        return statusPeriod;
+    }
+
+    @Configurable(description = "Period of reporting violation stats to the log and peer: records dropped on " +
+        "buffer overflow, subscription rejected by maxSub or by a channel filter")
+    public void setStatusPeriod(TimePeriod statusPeriod) {
+        this.statusPeriod = statusPeriod;
     }
 
     /**

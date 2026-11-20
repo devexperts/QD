@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -11,6 +11,7 @@
  */
 package com.devexperts.qd.qtp;
 
+import com.devexperts.logging.Logging;
 import com.devexperts.qd.DataListener;
 import com.devexperts.qd.DataVisitor;
 import com.devexperts.qd.QDAgent;
@@ -35,35 +36,43 @@ import com.devexperts.qd.ng.RecordSink;
 import com.devexperts.qd.ng.RecordSource;
 import com.devexperts.qd.util.LegacyAdapter;
 import com.devexperts.qd.util.RateLimiter;
+import com.devexperts.util.TimePeriod;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 
 /**
  * Single channel of QD data within agent adapter.
  */
 class AgentChannel implements RecordListener {
+    private static final Logging log = Logging.getLogging(AgentChannel.class);
 
     // ======================================== private static constants ========================================
 
     /*
-     * Subscription processing modes for the current configuration.
+     * Subscription processing modes for the current configuration: where the complete subscription filter runs.
+     * Without a subscription executor it runs in the invoking thread under this channel's monitor, inside the
+     * agent under its global lock (SUB_FILTER_AGENT) or before the agent (SUB_FILTER_PROCESS); with an executor
+     * it runs in the executor thread (SUB_FILTER_EXECUTOR).
      */
 
     private static final byte SUB_NO_FILTER = 0; // there is no filter (completeSubscriptionFilter == QDFilter.ANYTHING)
-    private static final byte SUB_FILTER_AGENT = 1; // agent filters subscription under its global lock (fast sub, not keeping rejected)
-    private static final byte SUB_FILTER_PROCESS = 2; // initial processing thread filters subscription outside of lock (fast sub)
-    private static final byte SUB_FILTER_EXECUTOR = 3; // execution threads filters subscription outside of lock (slow sub check!)
+    private static final byte SUB_FILTER_AGENT = 1; // no executor, fast filter, not keeping rejected
+    private static final byte SUB_FILTER_PROCESS = 2; // no executor, slow filter or keeping rejected
+    private static final byte SUB_FILTER_EXECUTOR = 3; // executor
 
     /*
-     * When hasSubscriptionExecutor() is true, then all subscription-changing actions are offloaded into a background
-     * thread. Each action is represented by SubAction class and they are kept in SubActionQueue. The ActionQueue class
-     * provides a guarantee that at most one action is performed at any give time.
+     * When the field runInExecutor is true, then all subscription-changing actions, subscription filtering
+     * included, are offloaded to the subscription executor. Each action is represented by SubAction class, and they
+     * are kept in SubActionQueue, which guarantees that at most one action is performed at any given time.
      *
      * Otherwise, subscription changing actions are performed in the invoking thread and synchronized by this to
      * guarantee serial execution.
+     *
+     * The field is final, so a channel keeps one of the two schemes for its whole life.
      */
 
     private static final byte ACTION_CLOSE = 0; // close agent (LOCK BOUND)
@@ -144,10 +153,11 @@ class AgentChannel implements RecordListener {
             running = false;
             if (!isClosed() && next != null)
                 queue.addFirst(next); // next action to execute goes to the head of the queue
-            if (queue.isEmpty())
+            if (queue.isEmpty()) {
                 scheduled = false;
-            else if (hasSubscriptionExecutor())
+            } else if (runInExecutor) {
                 scheduleInExecutor();
+            }
         }
 
         private void scheduleIfNeeded() {
@@ -155,16 +165,17 @@ class AgentChannel implements RecordListener {
             if (scheduled)
                 return;
             scheduled = true;
-            if (hasSubscriptionExecutor())
+            if (runInExecutor) {
                 scheduleInExecutor();
-            else
+            } else {
                 runInPlace(); // without subscription executor just run task in place
+            }
         }
 
         private void scheduleInExecutor() {
             assert Thread.holdsLock(this);
             assert !queue.isEmpty();
-            assert hasSubscriptionExecutor();
+            assert runInExecutor;
             QDCollector collector = getSubActionCollector(queue.getFirst());
             if (collector == null)
                 shaper.getSubscriptionExecutor().execute(this); // regular task (does filtering, etc)
@@ -173,7 +184,7 @@ class AgentChannel implements RecordListener {
         }
 
         private void runInPlace() {
-            assert Thread.holdsLock(AgentChannel.this) && Thread.holdsLock(this) && !hasSubscriptionExecutor();
+            assert Thread.holdsLock(AgentChannel.this) && Thread.holdsLock(this) && !runInExecutor;
             while (scheduled)
                 run();
         }
@@ -202,25 +213,12 @@ class AgentChannel implements RecordListener {
             scheduleIfNeeded();
         }
 
+        // Without an executor every action runs in place before this method returns,
+        // so the queue holds no earlier action to merge the buffer into
         synchronized void addActionAndConsumeBuffer(Config config, byte action, RecordBuffer sub) {
+            assert !runInExecutor;
             if (isClosed())
                 return;
-            // Only try to merge buffers when this buffer was not filled up to capacity
-            if (sub.hasCapacity() && !queue.isEmpty()) {
-                SubAction last = queue.getLast();
-                if (last.config == config && last.action == action) {
-                    while (last.sub.hasCapacity()) {
-                        RecordCursor cur = sub.next();
-                        if (cur == null) {
-                            // merged everything into the last action -- release sub and that's it
-                            sub.release();
-                            return; // it should be already scheduled, not need to do anything else
-                        }
-                        last.sub.append(cur);
-                    }
-                }
-            }
-            // Append remaining as a new action
             SubAction a = getSubActionInstance();
             a.config = config;
             a.action = action;
@@ -323,14 +321,26 @@ class AgentChannel implements RecordListener {
         }
     }
 
-    // A configuration and a corresponding agent that is active for it
+    /**
+     * Captures current config and agent and total stats for all previous closed agents of this channel.
+     */
     private static class AgentConfig {
         final Config config;
         final QDAgent agent;
+        final long closedDroppedRecords;
+        final long closedRejectedSubFilter;
 
-        private AgentConfig(Config config, QDAgent agent) {
+        private AgentConfig(Config config, QDAgent agent,
+            long closedDroppedRecords, long closedRejectedSubFilter)
+        {
             this.config = config;
             this.agent = agent;
+            this.closedDroppedRecords = closedDroppedRecords;
+            this.closedRejectedSubFilter = closedRejectedSubFilter;
+        }
+
+        AgentConfig withConfig(Config config) {
+            return new AgentConfig(config, agent, closedDroppedRecords, closedRejectedSubFilter);
         }
     }
 
@@ -394,19 +404,49 @@ class AgentChannel implements RecordListener {
         }
     }
 
+    /**
+     * Splits a subscription by the filter into 2 buffers and counts rejectedSubFilter.
+     */
+    private static class ReconfigurationSink extends AbstractRecordSink {
+        private final QDContract contract;
+        private final QDFilter filter;
+        private final RecordBuffer accepted;
+        private final RecordBuffer rejected; // null unless the channel keeps rejected subscription
+        long rejectedSubFilter;
+
+        ReconfigurationSink(QDContract contract, QDFilter filter, RecordBuffer accepted, RecordBuffer rejected) {
+            this.contract = contract;
+            this.filter = filter;
+            this.accepted = accepted;
+            this.rejected = rejected;
+        }
+
+        @Override
+        public void append(RecordCursor cur) {
+            if (filter.accept(contract, cur.getRecord(), cur.getCipher(), cur.getSymbol())) {
+                accepted.append(cur);
+                return;
+            }
+            rejectedSubFilter++;
+            if (rejected != null)
+                rejected.append(cur);
+        }
+    }
+
     // ======================================== instance fields ========================================
 
     // ---------------------- config ----------------------
 
     final AgentChannels.Owner owner;
     final ChannelShaper shaper;
+    private final boolean runInExecutor;
 
     // ---------------------- subscription (pending change) ----------------------
 
     /**
      * subActionConfig -- current sub action configuration.
      *
-     * 1. When hasSubscriptionExecutor() is true, then subActionConfig is changed under lock in the original thread
+     * 1. When runInExecutor is true, then subActionConfig is changed under lock in the original thread
      *    and a separate thread actually performs subscription action using the config in SubAction and updates
      *    reference to the agent as needed.
      * 2. Otherwise, it is updated and the subscription change is applied under lock.
@@ -419,7 +459,7 @@ class AgentChannel implements RecordListener {
     /**
      * agentConfig -- current agent's configuration for data processing.
      *
-     * 1. When hasSubscriptionExecutor() is true, then it is updated in a separate thread when the corresponding
+     * 1. When runInExecutor is true, then it is updated in a separate thread when the corresponding
      *    SubAction is processed from the queue and when agent reference changes.
      * 2. Otherwise, it is updated under lock at the same time when subActionConfig changes.
      */
@@ -451,22 +491,33 @@ class AgentChannel implements RecordListener {
 
     double quota; // in range [0..1], 1 means channel can send data; directly accessed from AgentAdapter
 
+    // ---------------------- rejection counters ----------------------
+
+    /*
+     * SYNC: none. Each counter is written inside a subscription mutation of this channel, and a channel runs
+     * one mutation at a time. The fields are volatile for the status-period reader.
+     */
+
+    // Total subscription records rejected due to the {@link ChannelShaper#setMaxSub(int) maxSub} limit
+    private volatile long rejectedSubLimit;
+
+    // Total subscription records rejected due to the subscription filter applied by channel itself outside global lock
+    private volatile long rejectedSubFilter;
+
+    // rejectedSubLimit as of the last log line; read and written on the retrieve path alone
+    private long lastLoggedRejectedSubLimit;
+
     // ======================================== creation ========================================
 
     AgentChannel(AgentChannels.Owner owner, ChannelShaper shaper, RateLimiter rateLimiter) {
         this.owner = owner;
         this.shaper = shaper;
-        if (rateLimiter == RateLimiter.UNLIMITED) {
-            this.retrieveStrategy = owner::retrieve;
-        } else {
-            this.retrieveStrategy = new RecordProviderWrapper(owner, rateLimiter);
-        }
+
+        runInExecutor = shaper.hasSubscriptionExecutor();
+        retrieveStrategy = (rateLimiter == RateLimiter.UNLIMITED) ?
+            owner::retrieve : new RecordProviderWrapper(owner, rateLimiter);
         subActionConfig = createNewConfig();
         shaper.bind(this);
-    }
-
-    private boolean hasSubscriptionExecutor() {
-        return shaper.hasSubscriptionExecutor(); // it is a fixed property of shaper
     }
 
     private Config createNewConfig() {
@@ -477,11 +528,8 @@ class AgentChannel implements RecordListener {
         byte subFilterMode;
         if (completeSubscriptionFilter == QDFilter.ANYTHING) {
             subFilterMode = SUB_NO_FILTER;
-        } else if (hasSubscriptionExecutor()) {
-            // With subscription executor check fast filters before execution directly in the processing thread,
-            // to potentially save on context switch if there are not matching sub items
-            subFilterMode = completeSubscriptionFilter.isFast() ?
-                SUB_FILTER_PROCESS : SUB_FILTER_EXECUTOR;
+        } else if (runInExecutor) {
+            subFilterMode = SUB_FILTER_EXECUTOR;
         } else {
             // Without subscription executor check fast filter under agent's global lock when we don't need to keep rejected stuff
             // (default behavior for ordinary filters that are typically used in mux),
@@ -497,10 +545,11 @@ class AgentChannel implements RecordListener {
 
     // This method is used in assertions only
     private boolean underLockOrInSubActionThread() {
-        if (hasSubscriptionExecutor())
+        if (runInExecutor) {
             return !Thread.holdsLock(this) && subActionQueue.running;
-        else
+        } else {
             return Thread.holdsLock(this);
+        }
     }
 
     // call from shaper update
@@ -542,7 +591,7 @@ class AgentChannel implements RecordListener {
         boolean aggregationChanged = oldConfig.aggregationPeriod != a.config.aggregationPeriod;
         if (!collectorChanged && !filterChanged && !aggregationChanged) {
             // nothing actually changed -- it was just a fluke (filter instance might have changed without substance)
-            agentConfig = new AgentConfig(a.config, agentConfig.agent);
+            agentConfig = agentConfig.withConfig(a.config);
             filterChanged = true;
         }
         if (!collectorChanged && !filterChanged) {
@@ -565,32 +614,29 @@ class AgentChannel implements RecordListener {
         final RecordBuffer rejectionBuffer = !shaper.isKeepRejected() ? null :
             RecordBuffer.getInstance(RecordMode.addedSubscriptionFor(contract));
         // Now figure out who does filtering of subscription and filter in-place if needed
-        RecordSink sink = reincarnationBuffer;
+        ReconfigurationSink split = null;
         switch (a.config.subFilterMode) {
-        case SUB_FILTER_EXECUTOR:
-        case SUB_FILTER_PROCESS:
-            // do it right here
-            sink = new AbstractRecordSink() {
-                @Override
-                public void append(RecordCursor cur) {
-                    if (a.config.completeSubscriptionFilter.accept(shaper.getContract(), cur.getRecord(), cur.getCipher(), cur.getSymbol()))
-                        reincarnationBuffer.append(cur);
-                    else if (rejectionBuffer != null)
-                        rejectionBuffer.append(cur);
-                }
-            };
-            break;
-        default:
-            // when keepRejected is true, the mode is either SUB_FILTER_EXECUTOR or SUB_FILTER_PROCESS
-            assert rejectionBuffer == null;
+            case SUB_FILTER_EXECUTOR:
+            case SUB_FILTER_PROCESS:
+                // do it right here
+                split = new ReconfigurationSink(contract, a.config.completeSubscriptionFilter,
+                    reincarnationBuffer, rejectionBuffer);
+                break;
+            default:
+                // when keepRejected is true, the mode is either SUB_FILTER_EXECUTOR or SUB_FILTER_PROCESS
+                assert rejectionBuffer == null;
         }
+        RecordSink sink = split == null ? reincarnationBuffer : split;
         // now examine all sub (including previously rejected) with/without filtering
         agentConfig.agent.examineSubscription(sink);
+        if (split != null && split.rejectedSubFilter > 0)
+            countRejectedSubFilter(split.rejectedSubFilter); // the agent's subscription rejected by the new filter
         if (shaper.isKeepRejected()) {
+            // a record the filter rejects again here was counted when it was first rejected
             if (rejectedAgent != null)
                 rejectedAgent.examineSubscription(sink);
             // and immediately update rejected agent using resulting rejectionBuffer
-            if (!rejectionBuffer.isEmpty())
+            if (!rejectionBuffer.isEmpty() || rejectedAgent != null)
                 getOrCreateRejectedAgent().setSubscription(rejectionBuffer);
             rejectionBuffer.release();
         }
@@ -624,6 +670,13 @@ class AgentChannel implements RecordListener {
                     sub = null; // add nothing more to this buffer
             }
         });
+        // changeSubList contains rejected subscriptions to be removed from the agent
+        long rejected = 0;
+        for (RecordBuffer sub : changeSubList) {
+            rejected += sub.size();
+        }
+        if (rejected > 0)
+            countRejectedSubFilter(rejected);
         if (shaper.isKeepRejected())
             processReconfigurePhase1LightRejectedAgent(a, changeSubList);
         if (!changeSubList.isEmpty())
@@ -760,7 +813,7 @@ class AgentChannel implements RecordListener {
         QDAgent agent = agentConfig.agent;
         // update agent's configuration (first time)
         if (agentConfig.config != CLOSED_CONFIG)
-            agentConfig = new AgentConfig(CLOSED_CONFIG, agent);
+            agentConfig = agentConfig.withConfig(CLOSED_CONFIG);
         agent.closeAndExamineDataBySubscription(buf);
     }
 
@@ -808,7 +861,18 @@ class AgentChannel implements RecordListener {
 
     long getDroppedRecords() {
         AgentConfig agentConfig = this.agentConfig; // atomic volatile read
-        return agentConfig == null ? 0 : agentConfig.agent.getDroppedRecords();
+        return agentConfig == null ? 0 : agentConfig.closedDroppedRecords + agentConfig.agent.getDroppedRecords();
+    }
+
+    long getRejectedSubLimit() {
+        return rejectedSubLimit;
+    }
+
+    long getRejectedSubFilter() {
+        AgentConfig agentConfig = this.agentConfig; // atomic volatile read
+        long rejectedByAgent = agentConfig == null ? 0 :
+            agentConfig.closedRejectedSubFilter + agentConfig.agent.getRejectedSubFilter();
+        return rejectedSubFilter + rejectedByAgent;
     }
 
     // This method is never invoked concurrently, but it can be concurrent with recordsAvailable.
@@ -1018,22 +1082,147 @@ class AgentChannel implements RecordListener {
         byte action = config.subFilterMode == SUB_FILTER_EXECUTOR ?
             (isSubscriptionAdd ? ACTION_ADD_SUB_FILTER : ACTION_REMOVE_SUB_FILTER) :
             (isSubscriptionAdd ? ACTION_ADD_SUB : ACTION_REMOVE_SUB);
-        if (config.subFilterMode == SUB_FILTER_PROCESS) { // filter subscription right here in this mode
+        if (config.subFilterMode == SUB_FILTER_PROCESS) {
+            // filter subscription right here in this mode -- in the invoking thread, never in the executor
             filterSubscriptionAndAddActions(source, config, action);
             return;
         }
         subActionQueue.addActionAndCopySource(config, action, source);
     }
 
+    private boolean isSubLimitExceeded() {
+        int maxSub = shaper.getMaxSub();
+        if (maxSub == 0)
+            return false; // not limited
+        AgentConfig agentConfig = this.agentConfig; // atomic volatile read
+        return agentConfig != null && agentConfig.agent.getSubscriptionSize() >= maxSub;
+    }
+
+    /**
+     * @return an {@link #ACTION_REMOVE_SUB} action with the retained removals, or {@code null}
+     */
+    private SubAction rejectAdditionsAndRewriteRemovals(SubAction a) {
+        RecordBuffer removals = null; // will take it from pool only when needed
+        long rejectedLimit = 0;
+        long rejectedFilter = 0;
+        QDContract contract = shaper.getContract();
+        RecordCursor cur;
+        while ((cur = a.sub.next()) != null) {
+            if (EventFlag.REMOVE_SYMBOL.in(cur.getEventFlags())) {
+                if (removals == null)
+                    removals = RecordBuffer.getInstance(a.sub.getMode());
+                removals.append(cur);
+                continue;
+            }
+            // In SUB_FILTER_AGENT mode the batch arrives here unfiltered and is rejected properly here
+            if (a.config.subFilterMode == SUB_FILTER_AGENT && !a.config.completeSubscriptionFilter.accept(
+                contract, cur.getRecord(), cur.getCipher(), cur.getSymbol()))
+            {
+                rejectedFilter++;
+                continue;
+            }
+            rejectedLimit++;
+        }
+        a.sub.release();
+        if (rejectedLimit > 0)
+            rejectedSubLimit += rejectedLimit;
+        if (rejectedFilter > 0)
+            countRejectedSubFilter(rejectedFilter);
+        if (removals == null)
+            return null;
+        a.sub = removals;
+        a.action = ACTION_REMOVE_SUB;
+        return a;
+    }
+
+    /**
+     * Returns whether the rejected agent's subscription has reached the
+     * {@link ChannelShaper#setMaxSub(int) maxSub} of this channel.
+     */
+    private boolean isRejectedAgentAtLimit() {
+        int maxSub = shaper.getMaxSub();
+        if (maxSub == 0)
+            return false; // not limited
+        QDAgent rejectedAgent = this.rejectedAgent; // set-once field, null while nothing was rejected
+        return rejectedAgent != null && rejectedAgent.getSubscriptionSize() >= maxSub;
+    }
+
+    /**
+     * Adds the batch to the rejected agent, or, when that agent is at {@code maxSub}, applies its removals
+     * alone and counts its additions as rejected by the limit.
+     */
+    private void addToRejectedAgentWithSubLimit(RecordBuffer rejectedSub) {
+        if (!isRejectedAgentAtLimit()) {
+            getOrCreateRejectedAgent().addSubscription(rejectedSub);
+            return;
+        }
+        RecordBuffer removals = null;
+        long rejected = 0;
+        RecordCursor cur;
+        while ((cur = rejectedSub.next()) != null) {
+            if (EventFlag.REMOVE_SYMBOL.in(cur.getEventFlags())) {
+                if (removals == null)
+                    removals = RecordBuffer.getInstance(rejectedSub.getMode());
+                removals.append(cur);
+                continue;
+            }
+            rejected++;
+        }
+        if (removals != null) {
+            if (rejectedAgent != null)
+                rejectedAgent.removeSubscription(removals);
+            removals.release();
+        }
+        if (rejected > 0)
+            rejectedSubLimit += rejected;
+    }
+
+    private void countRejectedSubFilter(long count) {
+        rejectedSubFilter += count;
+    }
+
+    // Logs the growth of rejectedSubLimit since the previous line, nothing when it did not grow
+    void logRejectedSub() {
+        long rejectedSubLimit = getRejectedSubLimit();
+        long rejected = rejectedSubLimit - lastLoggedRejectedSubLimit;
+        if (rejected == 0)
+            return;
+        lastLoggedRejectedSubLimit = rejectedSubLimit;
+        String keyProperties = agentConfig == null ? "-" : agentConfig.agent.getStats().getFullKeyProperties();
+        log.error(shaper.getContract() + " subscription limit - " + rejected +
+            " subscriptions rejected for channel [" + getChannelDescription() + "] of [" +
+            keyProperties + "], maxSub is " + shaper.getMaxSub());
+    }
+
+    // The channel's effective filter, contract and aggregation period, written the way the
+    // "channels" connector property writes a channel, e.g. "opt&ticker@1s"
+    private String getChannelDescription() {
+        StringBuilder sb = new StringBuilder();
+        QDFilter filter = shaper.getSubscriptionFilter();
+        if (filter != null && filter != QDFilter.ANYTHING)
+            sb.append(filter).append('&');
+        sb.append(shaper.getContract().name().toLowerCase(Locale.US));
+        long aggregationPeriod = shaper.getAggregationPeriod();
+        if (aggregationPeriod > 0)
+            sb.append('@').append(TimePeriod.valueOf(aggregationPeriod));
+        return sb.toString();
+    }
+
+    // Runs in the invoking thread under this channel's monitor: SUB_FILTER_PROCESS is a mode of a channel without
+    // an executor, and every action this method adds runs in place before it returns
     private void filterSubscriptionAndAddActions(RecordSource source, Config config, byte action) {
         assert action == ACTION_ADD_SUB || action == ACTION_REMOVE_SUB;
+        assert !runInExecutor;
         // Make sure to split filtered subscription into limited size chunks in case it comes in larger piece
         RecordBuffer sub = null; // will take it from pool only when needed (when filter accepts)
         RecordBuffer rejectedSub = null; // will take it from pool only when needed (when filter rejects)
+        long filterRejected = 0;
         QDContract contract = shaper.getContract();
         RecordCursor cur;
         while ((cur = source.next()) != null) {
             if (!config.completeSubscriptionFilter.accept(contract, cur.getRecord(), cur.getCipher(), cur.getSymbol())) {
+                if (action == ACTION_ADD_SUB && !EventFlag.REMOVE_SYMBOL.in(cur.getEventFlags()))
+                    filterRejected++;
                 if (shaper.isKeepRejected()) {
                     if (rejectedSub == null)
                         rejectedSub = RecordBuffer.getInstance(RecordMode.addedSubscriptionFor(contract).withEventFlags());
@@ -1053,17 +1242,19 @@ class AgentChannel implements RecordListener {
         }
         if (sub != null)
             subActionQueue.addActionAndConsumeBuffer(subActionConfig, action, sub);
+        if (filterRejected > 0)
+            countRejectedSubFilter(filterRejected);
         if (rejectedSub != null) {
             switch (action) {
-            case ACTION_ADD_SUB:
-                getOrCreateRejectedAgent().addSubscription(rejectedSub);
-                break;
-            case ACTION_REMOVE_SUB:
-                if (rejectedAgent != null)
-                    rejectedAgent.removeSubscription(rejectedSub);
-                break;
-            default:
-                assert false;
+                case ACTION_ADD_SUB:
+                    addToRejectedAgentWithSubLimit(rejectedSub);
+                    break;
+                case ACTION_REMOVE_SUB:
+                    if (rejectedAgent != null)
+                        rejectedAgent.removeSubscription(rejectedSub);
+                    break;
+                default:
+                    assert false;
             }
             rejectedSub.release();
         }
@@ -1124,7 +1315,7 @@ class AgentChannel implements RecordListener {
         QDAgent agent = agentConfig.agent;
         // update agent's configuration (first time)
         if (agentConfig.config != CLOSED_CONFIG)
-            agentConfig = new AgentConfig(CLOSED_CONFIG, agent);
+            agentConfig = agentConfig.withConfig(CLOSED_CONFIG);
         // close agent part
         a.notify = agent.closePart(a.notify);
         return a.notify != 0 ? a : null; // has more close steps to do?
@@ -1135,10 +1326,13 @@ class AgentChannel implements RecordListener {
         assert (a.action == ACTION_ADD_SUB_FILTER || a.action == ACTION_REMOVE_SUB_FILTER) && a.sub != null;
         RecordBuffer sub = RecordBuffer.getInstance(a.sub.getMode());
         RecordBuffer rejectedSub = null; // will take it from pool only when needed (when filter rejects)
+        long filterRejected = 0;
         QDContract contract = shaper.getContract();
         RecordCursor cur;
         while ((cur = a.sub.next()) != null) {
             if (!a.config.completeSubscriptionFilter.accept(contract, cur.getRecord(), cur.getCipher(), cur.getSymbol())) {
+                if (a.action == ACTION_ADD_SUB_FILTER && !EventFlag.REMOVE_SYMBOL.in(cur.getEventFlags()))
+                    filterRejected++;
                 // add to rejected agent
                 if (shaper.isKeepRejected()) {
                     if (rejectedSub == null)
@@ -1150,24 +1344,27 @@ class AgentChannel implements RecordListener {
             sub.append(cur);
         }
         a.sub.release(); // release source buffer
+        if (filterRejected > 0)
+            countRejectedSubFilter(filterRejected);
+        // process rejectedSub before bailing out on an empty sub: a batch rejected in full
+        // must still reach the rejected agent
+        if (rejectedSub != null) {
+            switch (a.action) {
+                case ACTION_ADD_SUB_FILTER:
+                    addToRejectedAgentWithSubLimit(rejectedSub);
+                    break;
+                case ACTION_REMOVE_SUB_FILTER:
+                    if (rejectedAgent != null)
+                        rejectedAgent.removeSubscription(rejectedSub);
+                    break;
+                default:
+                    assert false;
+            }
+            rejectedSub.release();
+        }
         if (sub.isEmpty()) {
             sub.release(); // just release filtered buffer and do nothing more
             return null;
-        }
-        // process rejectedSub
-        if (rejectedSub != null) {
-            switch (a.action) {
-            case ACTION_ADD_SUB_FILTER:
-                getOrCreateRejectedAgent().addSubscription(rejectedSub);
-                break;
-            case ACTION_REMOVE_SUB_FILTER:
-                if (rejectedAgent != null)
-                    rejectedAgent.removeSubscription(rejectedSub);
-                break;
-            default:
-                assert false;
-            }
-            rejectedSub.release();
         }
         // another task to actually add/remove sub
         a.action = a.action == ACTION_ADD_SUB_FILTER ? ACTION_ADD_SUB : ACTION_REMOVE_SUB;
@@ -1178,6 +1375,13 @@ class AgentChannel implements RecordListener {
     private SubAction processSubscriptionChangeAction(SubAction a) {
         assert underLockOrInSubActionThread();
         assert a.sub != null;
+
+        if (a.action == ACTION_ADD_SUB && a.notify == 0 && isSubLimitExceeded()) {
+            a = rejectAdditionsAndRewriteRemovals(a);
+            if (a == null)
+                return null; // the batch was additions only and every one of them was rejected
+        }
+
         switch (a.action) {
         case ACTION_ADD_SUB:
             initNewAgentIfNeeded(a.config);
@@ -1209,10 +1413,16 @@ class AgentChannel implements RecordListener {
 
     private void initNewAgent(Config config) {
         assert underLockOrInSubActionThread();
+        // The previous agent, if any, was closed by RECONFIGURE_3 before this runs, so its counters
+        // are frozen and complete: Agent#buffer is final and AgentBuffer#clear keeps the total.
+        long closedDroppedRecords = agentConfig == null ? 0 :
+            agentConfig.closedDroppedRecords + agentConfig.agent.getDroppedRecords();
+        long closedRejectedSubFilter = agentConfig == null ? 0 :
+            agentConfig.closedRejectedSubFilter + agentConfig.agent.getRejectedSubFilter();
         // create new agent
         QDAgent agent = createAgent(config);
         // store agent's config
-        agentConfig = new AgentConfig(config, agent);
+        agentConfig = new AgentConfig(config, agent, closedDroppedRecords, closedRejectedSubFilter);
         // ... and only then init it listeners
         agent.setRecordListener(this);
         if (config.hasAggregationPeriod())
@@ -1221,7 +1431,7 @@ class AgentChannel implements RecordListener {
 
     private void updateAgentAggregation(Config config) {
         // update agent configuration first
-        agentConfig = new AgentConfig(config, agentConfig.agent);
+        agentConfig = agentConfig.withConfig(config);
         // then set listener
         agentConfig.agent.getSnapshotProvider().setRecordListener(config.hasAggregationPeriod() ? this : null);
     }

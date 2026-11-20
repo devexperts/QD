@@ -14,7 +14,7 @@
     <parent>
         <artifactId>QD</artifactId>
         <groupId>com.devexperts.qd</groupId>
-        <version>3.357</version>
+        <version>3.358</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
     <modelVersion>4.0.0</modelVersion>
@@ -124,6 +124,8 @@
                     <systemPropertyVariables>
                         <!-- speedup file-dump based tests -->
                         <com.devexperts.qd.qtp.file.maxBufferTime>0.005s</com.devexperts.qd.qtp.file.maxBufferTime>
+                        <com.devexperts.rmi.removeStackTraces>false</com.devexperts.rmi.removeStackTraces>
+                        <com.devexperts.io.Marshalled.forceDeserializeForLogging>true</com.devexperts.io.Marshalled.forceDeserializeForLogging>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>

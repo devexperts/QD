@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -17,6 +17,7 @@ import org.apache.logging.log4j.core.config.Configuration;
 import org.apache.logging.log4j.core.config.DefaultConfiguration;
 import org.apache.logging.log4j.core.config.Node;
 import org.apache.logging.log4j.core.config.plugins.Plugin;
+import org.apache.logging.log4j.core.config.plugins.PluginAttribute;
 import org.apache.logging.log4j.core.config.plugins.PluginConfiguration;
 import org.apache.logging.log4j.core.config.plugins.PluginFactory;
 import org.apache.logging.log4j.core.layout.AbstractStringLayout;
@@ -29,6 +30,7 @@ import java.io.StringWriter;
 import java.nio.charset.Charset;
 import java.util.Collections;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.function.BiConsumer;
 
 /**
@@ -42,8 +44,8 @@ public class DxFeedPatternLayout extends AbstractStringLayout {
     private final BiConsumer<Object, StringBuilder> msgConsumer;
     private final LogFormatter logFormatter;
 
-    private DxFeedPatternLayout(Configuration configuration) {
-        super(configuration, Charset.defaultCharset(), null, null);
+    private DxFeedPatternLayout(Configuration configuration, Charset charset, boolean maskControlChars) {
+        super(configuration, charset == null ? Charset.defaultCharset() : charset, null, null);
         MessagePatternConverter messagePatternConverter = MessagePatternConverter.newInstance(configuration, null);
         msgConsumer = (o, sb) -> {
             // Format message
@@ -61,7 +63,7 @@ public class DxFeedPatternLayout extends AbstractStringLayout {
                 }
             }
         };
-        logFormatter = new LogFormatter();
+        logFormatter = new LogFormatter(TimeZone.getDefault(), maskControlChars);
     }
 
     @Override
@@ -99,16 +101,27 @@ public class DxFeedPatternLayout extends AbstractStringLayout {
     }
 
     public static DxFeedPatternLayout createDefaultLayout() {
-        return createDefaultLayout(null);
+        return createDefaultLayout(null, null, true);
+    }
+
+    /** @deprecated Use {@link #createDefaultLayout(Configuration, Charset, boolean)} */
+    @Deprecated
+    public static DxFeedPatternLayout createDefaultLayout(Configuration configuration) {
+        return createDefaultLayout(configuration, null, true);
     }
 
     /**
-     * Creates a DxFeedPatternLayout using the default options and the given configuration. Options include using UTF-8.
+     * Creates a DxFeedPatternLayout using the default options and the given configuration.
+     * Options include specifying charset, escaping control chars.
      */
     @PluginFactory
-    public static DxFeedPatternLayout createDefaultLayout(@PluginConfiguration Configuration configuration) {
+    public static DxFeedPatternLayout createDefaultLayout(
+        @PluginConfiguration Configuration configuration,
+        @PluginAttribute(value = "charset") Charset charset,
+        @PluginAttribute(value = "maskControlChars", defaultBoolean = true) boolean maskControlChars)
+    {
         if (configuration == null)
             configuration = new DefaultConfiguration();
-        return new DxFeedPatternLayout(configuration);
+        return new DxFeedPatternLayout(configuration, charset, maskControlChars);
     }
 }
