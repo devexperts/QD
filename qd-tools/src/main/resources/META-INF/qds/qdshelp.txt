@@ -487,6 +487,18 @@ pointing to one. The tool treats option as direct one if it contains semicolon
 This option can be specified several times in order to apply several separate transforms.
 All transforms are executed one after another in the order they are listed.
 
+Before writing to a file, with the --write option or the "write" script command,
+the tool applies sanity checks. The current implementation validates the trading hours
+of each profile with Schedule.verifySchedule against the loaded schedule defaults.
+The --validate option selects what the tool does:
+@br;"none" - no validation;
+@br;"report" - reports all problems and writes the file;
+@br;"lenient" (default) - reports all problems and fails without writing the file
+in case of a critical problem (a problem is critical if Schedule.getInstance would fail)
+@br;"strict" - reports all problems and fails without writing the file in case of any problem.
+@br;Server mode does not validate profiles; to check them, run the same --read and
+--transform options with --write to a file.
+
 Examples:
 
     Instruments -r thinkorswimseries_2008-05-19.xml.zip -t occ.transform -c -w occ_2008-05-19.ipf.zip

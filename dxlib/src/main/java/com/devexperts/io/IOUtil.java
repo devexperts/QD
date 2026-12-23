@@ -340,7 +340,7 @@ public class IOUtil {
      */
     public static byte[] readByteArray(DataInput in) throws IOException {
         long length = readCompactLong(in);
-        checkEncapsulatedLength(in, length);
+        checkEncapsulatedLength(in, length, -1, Integer.MAX_VALUE);
         if (length == -1)
             return null;
         if (length == 0)
@@ -394,7 +394,7 @@ public class IOUtil {
      */
     public static char[] readCharArray(DataInput in) throws IOException {
         long length = readCompactLong(in);
-        checkEncapsulatedLength(in, length);
+        checkEncapsulatedLength(in, length, -1, Integer.MAX_VALUE);
         if (length == -1)
             return null;
         char[] chars = new char[(int) length];
@@ -700,23 +700,27 @@ public class IOUtil {
     }
 
     /**
-     * Validate <a href="IOUtil.html#compact-encapsulation">encapsulated content length</a> according to
-     * theoretical bounds and stream limits.
+     * Validates length of some entity encapsulated into an outer container according to
+     * specified bounds and stream limits.
+     * See <a href="#compact-encapsulation">compact encapsulation</a>.
      * <p>
      * Data retrieval methods getting variable amount of data can invoke this method to check an upper bound
      * of available data for validation.
      *
+     * @param in the source to read from
      * @param length encapsulated length value to be checked
-     * @throws IOException if {@code length < -1 || length > Integer.MAX_VALUE} or {@code length} bytes definitely
+     * @param min minimal theoretically valid length value
+     * @param max maximal theoretically valid length value
+     * @throws IOException if {@code length < min || length > max} or {@code length} bytes definitely
      *     cannot be retrieved
      * @see BufferedInput#checkEncapsulatedLength
      */
-    private static void checkEncapsulatedLength(DataInput in, long length) throws IOException {
+    static void checkEncapsulatedLength(DataInput in, long length, long min, long max) throws IOException {
         if (in instanceof BufferedInput) {
-            ((BufferedInput) in).checkEncapsulatedLength(length, -1, Integer.MAX_VALUE);
+            ((BufferedInput) in).checkEncapsulatedLength(length, min, max);
             return;
         }
-        if (length < -1 || length > Integer.MAX_VALUE)
+        if (length < min || length > max)
             throw new IOException("Illegal length: " + length);
     }
 

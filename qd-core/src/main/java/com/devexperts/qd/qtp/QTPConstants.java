@@ -67,6 +67,13 @@ public class QTPConstants {
         SystemProperties.getIntProperty("com.devexperts.qd.qtp.maxMessageSize", 100_000);
 
     /**
+     * Defines the hard upper limit for a record id in a record description received over QTP.
+     * A description with a greater id will be considered corrupted by the QTP parser.
+     */
+    public static final int MAX_RECORD_ID =
+        SystemProperties.getIntProperty("com.devexperts.qd.qtp.maxRecordId", 10_000);
+
+    /**
      * Defines the connection recovery time for all client socket connections.
      * This can be overridden in the connection string by means of 'restoreTime' property
      */

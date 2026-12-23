@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -273,6 +273,21 @@ public abstract class RMIEndpoint implements Closeable {
      * @return the serial class context.
      */
     public abstract SerialClassContext getSerialClassContext();
+
+    /**
+     * Sets the serial class context for the subjects of incoming requests,
+     * or {@code null} to read subjects under the {@link #getSerialClassContext() context of this endpoint}.
+     *
+     * <p>NOTE: A change has unspecified effect on open connections, so set the context before connecting.
+     */
+    public abstract void setSubjectSerialClassContext(@Nullable SerialClassContext subjectSerialClassContext);
+
+    /**
+     * Returns the serial class context for the subjects of incoming requests.
+     * If {@code null} subjects are read under the {@link #getSerialClassContext() context of this endpoint}.
+     */
+    @Nullable
+    public abstract SerialClassContext getSubjectSerialClassContext();
 
     /**
      * Returns the {@link SecurityController security controller} used by this endpoint.
@@ -681,8 +696,9 @@ public abstract class RMIEndpoint implements Closeable {
         }
 
         /**
-         * Sets data scheme for the associated {@link DXEndpoint} .
-         * By default, the default data scheme is used.
+         * Sets data scheme for the associated {@link DXEndpoint}.
+         * By default, the default data scheme is used, configured with the scheme properties of this endpoint
+         * as explained in the {@link DXEndpoint} default properties section.
          *
          * @return {@code this} endpoint builder.
          */
@@ -711,6 +727,8 @@ public abstract class RMIEndpoint implements Closeable {
          * Sets role for the associated {@link DXEndpoint} .
          * By default, the dxRole is null and associated {@link DXEndpoint} is not created.
          * Without this role, {@link RMIEndpoint#getDXEndpoint() RMIEndpoint.getDXEndpoint} throws {@link IllegalStateException}.
+         * The associated {@link DXEndpoint} is configured with default properties and is automatically connected
+         * as explained in the {@link DXEndpoint} default properties section.
          *
          * @return {@code this} endpoint builder.
          */

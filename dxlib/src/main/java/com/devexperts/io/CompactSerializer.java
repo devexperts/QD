@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -166,8 +166,7 @@ class CompactSerializer {
     private static Object readCompact(BufferedInput in, Class<?> clazz, CompactType type) throws IOException {
         if (clazz.isArray()) {
             long length = in.readCompactLong();
-            if (length < -1 || length > Integer.MAX_VALUE)
-                throw new IOException("Illegal length.");
+            in.checkEncapsulatedLength(length, -1, Integer.MAX_VALUE);
             if (length == -1)
                 return null;
             Class<?> componentType = clazz.getComponentType();

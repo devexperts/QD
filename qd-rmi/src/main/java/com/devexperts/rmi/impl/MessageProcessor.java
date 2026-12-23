@@ -16,6 +16,7 @@ import com.devexperts.connector.proto.JVMId;
 import com.devexperts.io.BufferedInput;
 import com.devexperts.io.Marshalled;
 import com.devexperts.io.Marshaller;
+import com.devexperts.io.SerialClassContext;
 import com.devexperts.logging.Logging;
 import com.devexperts.rmi.RMIException;
 import com.devexperts.rmi.RMIExceptionType;
@@ -121,7 +122,10 @@ class MessageProcessor {
 
     void processDescribeSubjectMessage(BufferedInput data) throws IOException {
         int subjectId = data.readCompactInt();
-        Marshalled<Object> subject = data.readMarshalled(Marshaller.SERIALIZATION, connection.endpoint.getSerialClassContext());
+        SerialClassContext serialContext = connection.endpoint.getSubjectSerialClassContext();
+        if (serialContext == null)
+            serialContext = connection.endpoint.getSerialClassContext();
+        Marshalled<Object> subject = data.readMarshalled(Marshaller.SERIALIZATION, serialContext);
         subjects.putSubject(subjectId, subject);
     }
 

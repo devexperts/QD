@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -106,8 +106,9 @@ public abstract class BufferedInput extends InputStream implements ObjectInput {
     }
 
     /**
-     * Validate <a href="IOUtil.html#compact-encapsulation">encapsulated content length</a> according to
+     * Validates length of some entity encapsulated into an outer container according to
      * specified bounds and stream limits.
+     * See <a href="IOUtil.html#compact-encapsulation">compact encapsulation</a>, for example.
      * <p>
      * Data retrieval methods getting variable amount of data can invoke this method to check an upper bound
      * of available data for validation.
@@ -118,11 +119,10 @@ public abstract class BufferedInput extends InputStream implements ObjectInput {
      * @throws IOException if {@code length < min || length > max} or {@code length} bytes definitely cannot
      *     be retrieved
      */
-    protected void checkEncapsulatedLength(long length, long min, long max) throws IOException {
+    public void checkEncapsulatedLength(long length, long min, long max) throws IOException {
         if (length < min || length > max)
             throw new IOException("Illegal length: " + length);
     }
-
 
     // ========== InputStream, DataInput and ObjectInput API ==========
 

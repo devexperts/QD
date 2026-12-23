@@ -38,23 +38,34 @@ public class CollectorManagementImplOneContract extends CollectorManagementImplB
     public static final String DEFAULT_USE_LOCK_COUNTERS = ".*";
 
     private static final Logging log = Logging.getLogging(CollectorManagement.class);
-    private static final Map<String, CollectorManagementImplOneContract> INSTANCES = new HashMap<String, CollectorManagementImplOneContract>();
+
+    private static final Map<String, WeakReference<CollectorManagementImplOneContract>> INSTANCES = new HashMap<>();
 
     @DebugDumpExclude
-    private final List<WeakReference<Collector>> collectors = new LinkedList<WeakReference<Collector>>();
+    private final List<WeakReference<Collector>> collectors = new LinkedList<>();
 
     @DebugDumpExclude
     private Management.Registration registration;
 
+    // Keep a strong reference to avoid garbage-collecting ref in CollectorManagementImplAnyContract#INSTANCES
+    @DebugDumpExclude
+    private CollectorManagementImplAnyContract anyContract;
+
     private FatalError fatalError;
 
-    public static synchronized CollectorManagementImplOneContract getInstance(DataScheme scheme, QDContract contract, String keyProperties) {
+    public static synchronized CollectorManagementImplOneContract getInstance(
+        DataScheme scheme, QDContract contract, String keyProperties)
+    {
         String name = getBeanName(scheme, contract, keyProperties);
-        CollectorManagementImplOneContract management = INSTANCES.get(name);
+        WeakReference<CollectorManagementImplOneContract> ref = INSTANCES.get(name);
+        CollectorManagementImplOneContract management = (ref == null) ? null : ref.get();
         if (management != null)
             return management;
+
+        // Clean up all GC-ed references
+        INSTANCES.values().removeIf(r -> r.get() == null);
         management = new CollectorManagementImplOneContract(scheme, contract, keyProperties, name);
-        INSTANCES.put(name, management);
+        INSTANCES.put(name, new WeakReference<>(management));
         return management;
     }
 
@@ -234,13 +245,14 @@ public class CollectorManagementImplOneContract extends CollectorManagementImplB
 
     @Override
     public synchronized List<Collector> getCollectors() {
-        List<Collector> result = new ArrayList<Collector>(collectors.size());
+        List<Collector> result = new ArrayList<>(collectors.size());
         for (Iterator<WeakReference<Collector>> it = collectors.iterator(); it.hasNext();) {
             Collector c = it.next().get();
-            if (c == null)
+            if (c == null) {
                 it.remove();
-            else
+            } else {
                 result.add(c);
+            }
         }
         return result;
     }
@@ -252,34 +264,30 @@ public class CollectorManagementImplOneContract extends CollectorManagementImplB
 
     @Override
     public synchronized void addCollector(Collector c) {
-        collectors.add(new WeakReference<Collector>(c));
+        collectors.add(new WeakReference<>(c));
         cleanupCollectors();
         if (registration == null) {
-            registration = Management.registerMBean(this, CollectorMXBean.class, getBeanName(scheme, contract, keyProperties));
-            CollectorManagementImplAnyContract.getInstance(scheme).addImpl(this);
+            String name = getBeanName(scheme, contract, keyProperties);
+            registration = Management.registerMBean(this, CollectorMXBean.class, name);
+            anyContract = CollectorManagementImplAnyContract.getInstance(scheme);
+            anyContract.addImpl(this);
         }
     }
 
     @Override
     public synchronized void removeCollector(Collector collector) {
-        for (Iterator<WeakReference<Collector>> it = collectors.iterator(); it.hasNext(); ) {
-            WeakReference<Collector> weakReference = it.next();
-            if (weakReference.get() == collector) {
-                it.remove();
-            }
-        }
+        collectors.removeIf(ref -> ref.get() == collector);
         cleanupCollectors();
         if (collectors.isEmpty() && registration != null) {
-            CollectorManagementImplAnyContract.getInstance(scheme).removeImpl(this);
+            anyContract.removeImpl(this);
+            anyContract = null;
             registration.unregister();
             registration = null;
         }
     }
 
     private void cleanupCollectors() {
-        for (Iterator<WeakReference<Collector>> it = collectors.iterator(); it.hasNext();)
-            if (it.next().get() == null)
-                it.remove();
+        collectors.removeIf(ref -> ref.get() == null);
     }
 
     public String getFatalError() {

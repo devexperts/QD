@@ -563,6 +563,34 @@ public final class OrderSource extends IndexedEventSource {
      */
     public static final OrderSource neo = new OrderSource("neo", PUB_ORDER);
 
+    /**
+     * TMX Toronto Stock Exchange (TSX) book.
+     * {@link Order} events are {@link #isPublishable(Class) publishable} on this
+     * source and the corresponding subscription can be observed via {@link DXPublisher}.
+     */
+    public static final OrderSource TSX = new OrderSource("TSX", PUB_ORDER | FULL_ORDER_BOOK);
+
+    /**
+     * TMX Toronto Stock Exchange (TSX) book. Record for price level book.
+     * {@link Order} events are {@link #isPublishable(Class) publishable} on this
+     * source and the corresponding subscription can be observed via {@link DXPublisher}.
+     */
+    public static final OrderSource tsx = new OrderSource("tsx", PUB_ORDER);
+
+    /**
+     * TMX TSX Venture Exchange (TSXV) book.
+     * {@link Order} events are {@link #isPublishable(Class) publishable} on this
+     * source and the corresponding subscription can be observed via {@link DXPublisher}.
+     */
+    public static final OrderSource TSXV = new OrderSource("TSXV", PUB_ORDER | FULL_ORDER_BOOK);
+
+    /**
+     * TMX TSX Venture Exchange (TSXV) book. Record for price level book.
+     * {@link Order} events are {@link #isPublishable(Class) publishable} on this
+     * source and the corresponding subscription can be observed via {@link DXPublisher}.
+     */
+    public static final OrderSource tsxv = new OrderSource("tsxv", PUB_ORDER);
+
     // ATTENTION: Every time a custom OrderSource constant is added run com.dxfeed.api.codegen.ImplCodeGen
     // and commit updated implementation classes.
 

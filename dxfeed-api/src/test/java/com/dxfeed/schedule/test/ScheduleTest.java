@@ -20,6 +20,7 @@ import com.dxfeed.schedule.SessionFilter;
 import com.dxfeed.schedule.SessionType;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -27,6 +28,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +40,7 @@ import static com.devexperts.util.TimeUtil.MINUTE;
 import static com.devexperts.util.TimeUtil.SECOND;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -210,7 +213,10 @@ public class ScheduleTest {
         map.put(1, "10001700");
         map.put(2, "17001800");
         map.put(3, "18001900");
-        checkSessions("sd=20191224;sds=ec0330;0=p10001700r17001800a18001900", 20191224, map);
+        // The regular session is too short for the early close: reported by verifySchedule, kept as defined
+        String tooShort = "sd=20191224;sds=ec0330;0=p10001700r17001800a18001900";
+        assertEquals(1, Schedule.verifySchedule(gmtde(tooShort)).size());
+        checkSessions(Schedule.getInstance(gmtde(tooShort)), tooShort, 20191224, map, false);
 
         map.clear();
         map.put(1, "08001130");
@@ -220,17 +226,17 @@ public class ScheduleTest {
 
     @Test
     public void testBrokenStrategies() {
-        checkException("(tz=GMT;sd=20191224;sds=0330;0=)", "broken sds strategy for ");
-        checkException("(tz=GMT;sd=20191224;sds=ec;0=)", "broken sds strategy for ");
-        checkException("(tz=GMT;sd=20191224;sds=ec-0330;0=)", "broken sds strategy for ");
-        checkException("(tz=GMT;sd=20191224;sds=ec+0330;0=)", "broken sds strategy for ");
-        checkException("(tz=GMT;sd=20191224;sds=ec0j60;0=)", "broken sds strategy for ");
+        checkException("(tz=GMT;sd=20191224;sds=0330;0=)", "broken sds strategy in ");
+        checkException("(tz=GMT;sd=20191224;sds=ec;0=)", "broken sds strategy in ");
+        checkException("(tz=GMT;sd=20191224;sds=ec-0330;0=)", "broken sds strategy in ");
+        checkException("(tz=GMT;sd=20191224;sds=ec+0330;0=)", "broken sds strategy in ");
+        checkException("(tz=GMT;sd=20191224;sds=ec0j60;0=)", "broken sds strategy in ");
 
-        checkException("(tz=GMT;hd=20191224;hds=42;0=)", "broken hds strategy for ");
-        checkException("(tz=GMT;hd=20191224;hds=jntd;0=)", "broken hds strategy for ");
-        checkException("(tz=GMT;hd=20191224;hds=jntd-1;0=)", "broken hds strategy for ");
-        checkException("(tz=GMT;hd=20191224;hds=jntd+1;0=)", "broken hds strategy for ");
-        checkException("(tz=GMT;hd=20191224;hds=jntd2020;0=)", "broken hds strategy for ");
+        checkException("(tz=GMT;hd=20191224;hds=42;0=)", "broken hds strategy in ");
+        checkException("(tz=GMT;hd=20191224;hds=jntd;0=)", "broken hds strategy in ");
+        checkException("(tz=GMT;hd=20191224;hds=jntd-1;0=)", "broken hds strategy in ");
+        checkException("(tz=GMT;hd=20191224;hds=jntd+1;0=)", "broken hds strategy in ");
+        checkException("(tz=GMT;hd=20191224;hds=jntd2020;0=)", "broken hds strategy in ");
     }
 
     @Test
@@ -242,7 +248,7 @@ public class ScheduleTest {
         checkException("(tz=GMT;0=10002500)", "illegal time 2500 in ");
         checkException("(tz=GMT;0=100000120063)", "illegal time 120063 in ");
         // unordered sessions
-        checkException("(tz=GMT;0=;1=10001100p09001000)", "illegal session order at 1 for 0:11:0:0 and 0:9:0:0 in ");
+        checkException("(tz=GMT;0=;1=10001100p09001000)", "Illegal session order at 1 for 0:11:0:0 and 0:9:0:0 in ");
     }
 
     /**
@@ -251,8 +257,8 @@ public class ScheduleTest {
     @Test
     public void testContinuityForDisabledStrategies() {
         String def = "dis(tz=America/Chicago;hd=US;sd=US;td=12345;de=1605;0=p06000830r08301515;sds=ec0000;hds=jntd0)";
-        Schedule schedule = Schedule.getInstance(def);
-        Schedule fallback = Schedule.getInstance(def.replaceAll(";sds=.*[)]", ")"));
+        Schedule schedule = verifiedInstance(def);
+        Schedule fallback = verifiedInstance(def.replaceAll(";sds=.*[)]", ")"));
         checkSame(def, schedule, fallback, 20100101, 20210101);
     }
 
@@ -263,8 +269,8 @@ public class ScheduleTest {
     public void testContinuityForUSJntdStrategies() {
         for (int i : new int[] {1, 2, 3, 5, 9}) {
             String def = "con(tz=America/Chicago;hd=US;sd=US;td=12345;de=1605;0=p06000830r08301515;hds=jntd" + i + ")";
-            Schedule schedule = Schedule.getInstance(def);
-            Schedule backward = Schedule.getInstance("backward" + def);
+            Schedule schedule = verifiedInstance(def);
+            Schedule backward = verifiedInstance("backward" + def);
             checkSame(def, schedule, backward, 20100101, 20210101);
         }
     }
@@ -276,8 +282,8 @@ public class ScheduleTest {
     public void testContinuityForTRJntdStrategies() {
         for (int i : new int[] {1, 2, 3, 5, 9}) {
             String def = "con(tz=America/Chicago;hd=TR;sd=TR;td=12345;de=1605;0=p06000830r08301515;hds=jntd" + i + ")";
-            Schedule schedule = Schedule.getInstance(def);
-            Schedule backward = Schedule.getInstance("backward" + def);
+            Schedule schedule = verifiedInstance(def);
+            Schedule backward = verifiedInstance("backward" + def);
             checkSame(def, schedule, backward, 20100101, 20210101);
         }
     }
@@ -288,8 +294,8 @@ public class ScheduleTest {
     @Test
     public void testJntdInapplicable() {
         String def = "miss(tz=America/Chicago;hd=20200704,20201227;td=12345;de=1605;0=p06000830r08301515;hds=jntd3)";
-        Schedule schedule = Schedule.getInstance(def);
-        Schedule fallback = Schedule.getInstance(def.replaceAll(";hds=jntd[0-9]", ""));
+        Schedule schedule = verifiedInstance(def);
+        Schedule fallback = verifiedInstance(def.replaceAll(";hds=jntd[0-9]", ""));
         checkSame(def, schedule, fallback, 20200703, 20200706);
         checkSame(def, schedule, fallback, 20201225, 20201228);
     }
@@ -300,8 +306,8 @@ public class ScheduleTest {
     @Test
     public void testJntdTooShortToAct() {
         String def = "short(tz=America/Chicago;hd=20200703,20201225;td=12345;de=1605;0=p06000830r08301515;hds=jntd2)";
-        Schedule schedule = Schedule.getInstance(def);
-        Schedule fallback = Schedule.getInstance(def.replaceAll(";hds=jntd[0-9]", ""));
+        Schedule schedule = verifiedInstance(def);
+        Schedule fallback = verifiedInstance(def.replaceAll(";hds=jntd[0-9]", ""));
         checkSame(def, schedule, fallback, 20200703, 20200706);
         checkSame(def, schedule, fallback, 20201225, 20201228);
     }
@@ -683,6 +689,52 @@ public class ScheduleTest {
         checkSame("Compact syntax", expected, schedule, 20241226, 20241228);
     }
 
+    @Test
+    public void testInvalidPropKeys() {
+        checkProblem(gmtde("0=r08001300;=def:r09001500"), "Empty key in ");
+        checkProblem(gmtde("0=r08001300;XXX =r09001500"), "Property key contains whitespace: XXX  in ");
+        checkProblem(gmtde("0=r08001300;X\tX=r09001500"), "Property key contains whitespace: X\tX in ");
+        checkProblem(gmtde("0=r08001300;XX=r09001500"), "Unknown key XX in ");
+        checkProblem(gmtde("0=r08001300;20250132=r09001500"), "Invalid day format: 20250132 in ");
+        checkProblem(gmtde("0=r08001300;20251301=r09001500"), "Invalid day format: 20251301 in ");
+        checkProblem(gmtde("0=r08001300;2025013=r09001500"), "Unknown key 2025013 in ");
+        checkProblem(gmtde("0=r08001300;ds.20250132=closed"), "Invalid day format: ds.20250132 in ");
+        checkProblem(gmtde("0=r08001300;ds.20251301=closed"), "Invalid day format: ds.20251301 in ");
+        checkProblem(gmtde("0=r08001300;ds.US=closed"), "Unknown day reference ds.US in ");
+        checkException(gmtde("0=r08001300;ds.hd.=closed"), "Unknown day reference ds.hd. in ");
+    }
+
+    @Test
+    public void testInvalidDayFormat() {
+        // Malformed days break the schedule, a day past the end of its month is only reported
+        for (String day : new String[] {"20251301", "2025", "2025120102", "20250001", "XXXXXXXX"}) {
+            String def = gmtde("hd=" + day + ";0=");
+            assertEquals("Invalid day format: " + day + " when parsing " + day,
+                assertThrows(day, IllegalArgumentException.class, () -> Schedule.verifySchedule(def)).getMessage());
+        }
+        for (String day : new String[] {"20250229", "20250132", "20250931"}) {
+            assertEquals(Collections.singletonList("Invalid day format: " + day + " when parsing " + day),
+                Schedule.verifySchedule(gmtde("hd=" + day + ";0=")));
+        }
+    }
+
+    @Test
+    public void testVenueOwnDayDefinitionIsValidated() {
+        // Passed while every venue was validated with 0= overridden
+        byte[] data = "tv.BAD=tz=GMT;0=25001600".getBytes(StandardCharsets.UTF_8);
+        assertEquals("illegal time 2500 in BAD()",
+            assertThrows(IllegalArgumentException.class, () -> Schedule.verifyDefaults(data)).getMessage());
+    }
+
+    @Test
+    public void testLenientModeAcceptsInvalidDayOfMonth() {
+        String[] defs = {"hd=20250229;0=", "0=r08001300;20250231=r09001500", "0=r08001300;ds.20250931=closed"};
+        for (String def : defs) {
+            Schedule.getInstance(gmtde(def)).getDayByYearMonthDay(20250301);
+            assertFalse(def, Schedule.verifySchedule(gmtde(def)).isEmpty());
+        }
+    }
+
     // check jntd strategy in action for given holiday; generates all permutations to load days in that order
     private void checkJntdInActionAllPermutations(String def, int holidayYmd, int tradingYmd) {
         // fallback schedule has no holidays and no holiday strategy; use it to clearly see strategy effect
@@ -712,8 +764,8 @@ public class ScheduleTest {
 
             // prepend identity of schedule with iteration number to effectively bypass caching in Schedule
             // this is needed to get clear start for each permutation for it to matter
-            Schedule schedule = Schedule.getInstance(i + def);
-            Schedule fallback = Schedule.getInstance(i + fallbackDef);
+            Schedule schedule = verifiedInstance(i + def);
+            Schedule fallback = verifiedInstance(i + fallbackDef);
             checkJntdInAction(schedule, fallback, holidayYmd, tradingYmd, permutation);
         }
     }
@@ -863,8 +915,14 @@ public class ScheduleTest {
     }
 
     private void checkSessions(String extra, int day, Map<Integer, String> map, boolean extraSession) {
+        checkSessions(verifiedInstance(gmtde(extra)), extra, day, map, extraSession);
+    }
+
+    private void checkSessions(Schedule schedule, String extra, int day, Map<Integer, String> map,
+        boolean extraSession)
+    {
         LocalDate date = LocalDate.of(day / 10_000, (day % 10_000) / 100, day % 100);
-        List<Session> sessions = Schedule.getInstance(gmtde(extra)).getDayByYearMonthDay(day).getSessions();
+        List<Session> sessions = schedule.getDayByYearMonthDay(day).getSessions();
         for (Map.Entry<Integer, String> entry : map.entrySet()) {
             Session session = sessions.get(entry.getKey());
             long startTime = toMillis(date, entry.getValue().substring(0, 4), session.getStartTime());
@@ -876,7 +934,7 @@ public class ScheduleTest {
             assertEquals(sessions.get(sessions.size() - 1).getType(), SessionType.NO_TRADING);
         String nonShortExtra = Arrays.stream(extra.split(";"))
             .filter(s -> !s.startsWith("sds=")).collect(Collectors.joining(";"));
-        Schedule nonShortSchedule = Schedule.getInstance(gmtde(nonShortExtra));
+        Schedule nonShortSchedule = verifiedInstance(gmtde(nonShortExtra));
         List<Session> nonShortSessions = nonShortSchedule.getDayByYearMonthDay(day).getSessions();
         int size = extraSession ? nonShortSessions.size() + 1 : nonShortSessions.size();
         assertEquals(size, sessions.size());
@@ -900,16 +958,23 @@ public class ScheduleTest {
     }
 
     private void checkException(String def, String message) {
-        try {
-            Schedule.getInstance(def);
-            fail("expected to get an IllegalArgumentException: " + message + def);
-        } catch (IllegalArgumentException t) {
-            assertEquals(message + def, t.getMessage());
-        }
+        IllegalArgumentException e =
+            assertThrows(message + def, IllegalArgumentException.class, () -> Schedule.verifySchedule(def));
+        assertEquals(message + def, e.getMessage());
+    }
+
+    private void checkProblem(String def, String message) {
+        assertEquals(Collections.singletonList(message + def), Schedule.verifySchedule(def));
     }
 
     private Schedule gmt(String extra) {
-        return Schedule.getInstance("(tz=GMT;" + extra + ")");
+        return verifiedInstance("(tz=GMT;" + extra + ")");
+    }
+
+    // Verifies the definition has no problems before returning the cached instance
+    private static Schedule verifiedInstance(String def) {
+        assertEquals(Collections.emptyList(), Schedule.verifySchedule(def));
+        return Schedule.getInstance(def);
     }
 
     private void check(String extra, String times, String types) {

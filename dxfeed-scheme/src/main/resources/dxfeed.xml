@@ -355,6 +355,10 @@
                 <value>boss</value>
                 <value>NEO</value>
                 <value>neo</value>
+                <value>TSX</value>
+                <value>tsx</value>
+                <value>TSXV</value>
+                <value>tsxv</value>
             </iterator>
             <!-- Simple copy from "OrderBase" -->
             <record name="Order" copyFrom="OrderIcebergBase"/>

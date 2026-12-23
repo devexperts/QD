@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -17,26 +17,31 @@ import com.devexperts.qd.QDContract;
 import com.devexperts.qd.impl.matrix.Collector;
 import com.devexperts.util.JMXNameBuilder;
 
+import java.lang.ref.WeakReference;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
 public class CollectorManagementImplAnyContract extends CollectorManagementImplBase {
-    private static final Map<DataScheme, String> SCHEMES = new HashMap<DataScheme, String>();
-    private static final Set<String> SCHEME_NAMES = new HashSet<String>();
-    private static final Map<String, CollectorManagementImplAnyContract> INSTANCES = new HashMap<String, CollectorManagementImplAnyContract>();
+
+    private static final Map<DataScheme, String> SCHEMES = new WeakHashMap<>();
+    private static final Map<String, Integer> NAME_INDEXES = new HashMap<>();
+    private static final Map<String, WeakReference<CollectorManagementImplAnyContract>> INSTANCES = new HashMap<>();
 
     public static synchronized CollectorManagementImplAnyContract getInstance(DataScheme scheme) {
         String name = getBeanName(scheme);
-        CollectorManagementImplAnyContract management = INSTANCES.get(name);
+        WeakReference<CollectorManagementImplAnyContract> ref = INSTANCES.get(name);
+        CollectorManagementImplAnyContract management = (ref != null) ? ref.get() : null;
         if (management != null)
             return management;
+
+        // Clean up all GC-ed references
+        INSTANCES.values().removeIf(r -> r.get() == null);
         management = new CollectorManagementImplAnyContract(scheme, name);
-        INSTANCES.put(name, management);
+        INSTANCES.put(name, new WeakReference<>(management));
         return management;
     }
 
@@ -59,23 +64,26 @@ public class CollectorManagementImplAnyContract extends CollectorManagementImplB
         String name = SCHEMES.get(scheme);
         if (name != null)
             return name;
+
         name = scheme.getClass().getSimpleName();
-        for (String suffix : NAME_SUFFIXES)
+        for (String suffix : NAME_SUFFIXES) {
             if (name.length() > suffix.length() && name.endsWith(suffix)) {
                 name = name.substring(0, name.length() - suffix.length());
                 break;
             }
-        String unique = name;
-        for (int i = 0; SCHEME_NAMES.contains(unique); i++)
-            unique = name + "-" + i;
-        SCHEMES.put(scheme, unique);
-        SCHEME_NAMES.add(unique);
-        return unique;
+        }
+
+        // Build unique name (add index if already used)
+        Integer index = NAME_INDEXES.get(name);
+        NAME_INDEXES.put(name, (index == null) ? 0 : index + 1);
+        String uniqueName = (index == null) ? name : name + "-" + index;
+        SCHEMES.put(scheme, uniqueName);
+        return uniqueName;
     }
 
     // ------------------------ INSTANCE ------------------------
 
-    private final List<CollectorManagementImplOneContract> impls = new CopyOnWriteArrayList<CollectorManagementImplOneContract>();
+    private final List<CollectorManagementImplOneContract> impls = new CopyOnWriteArrayList<>();
     Management.Registration registration;
 
     public CollectorManagementImplAnyContract(DataScheme scheme, String name) {

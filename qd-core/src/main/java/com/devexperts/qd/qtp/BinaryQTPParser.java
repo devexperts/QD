@@ -11,6 +11,7 @@
  */
 package com.devexperts.qd.qtp;
 
+import com.devexperts.annotation.Internal;
 import com.devexperts.io.BufferedInput;
 import com.devexperts.io.BufferedInputPart;
 import com.devexperts.io.Chunk;
@@ -42,6 +43,7 @@ import static com.devexperts.qd.qtp.MessageConstants.MESSAGE_HEARTBEAT;
 import static com.devexperts.qd.qtp.MessageConstants.MESSAGE_PART;
 import static com.devexperts.qd.qtp.MessageConstants.MESSAGE_TEXT_FORMAT;
 import static com.devexperts.qd.qtp.QTPConstants.MAX_MESSAGE_SIZE;
+import static com.devexperts.qd.qtp.QTPConstants.MAX_RECORD_ID;
 
 /**
  * Parses QTP messages in binary format from byte stream.
@@ -355,7 +357,8 @@ public class BinaryQTPParser extends AbstractQTPParser {
      */
     void onHeartbeat(HeartbeatPayload heartbeatPayload) {}
 
-    private void parseDescribeRecords(BufferedInput msg) throws CorruptedException {
+    @Internal
+    void parseDescribeRecords(BufferedInput msg) throws CorruptedException {
         long lastRecPosition = msg.totalPosition();
         try {
             while (msg.hasAvailable()) {
@@ -363,8 +366,10 @@ public class BinaryQTPParser extends AbstractQTPParser {
                 int id = msg.readCompactInt();
                 String recordName = msg.readUTFString();
                 int nFld = msg.readCompactInt();
-                if (id < 0 || recordName == null || recordName.isEmpty() || nFld < 0)
+                if (id < 0 || id > MAX_RECORD_ID || recordName == null || recordName.isEmpty() || nFld < 0)
                     throw new IOException("Corrupted record information");
+                // a field description takes at least 3 bytes: a name of at least one character and a type
+                msg.checkEncapsulatedLength(3L * nFld, 0, Long.MAX_VALUE);
                 String[] names = new String[nFld]; // names
                 int[] types = new int[nFld]; // types
                 for (int i = 0; i < nFld; i++) {

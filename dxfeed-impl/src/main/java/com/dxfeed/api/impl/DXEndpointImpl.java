@@ -607,15 +607,24 @@ public class DXEndpointImpl extends ExtensibleDXEndpoint implements MessageConne
     @ServiceProvider
     public static class BuilderImpl extends Builder {
         private final Properties props = new Properties();
-        private QDEndpoint.Builder qdEndpointBuilder = QDEndpoint.newBuilder();
+        private final QDEndpoint.Builder qdEndpointBuilder = QDEndpoint.newBuilder();
 
         public BuilderImpl() {
+            this(Role.FEED);
+        }
+
+        private BuilderImpl(Role role) {
+            this.role = role; // Allows null for RMIEndpoint
             updateSubscribeSupport();
         }
 
         private void updateSubscribeSupport() {
             // support permanent subscription for FEED role
             qdEndpointBuilder.withSubscribeSupport(role == Role.FEED ? "dxfeed.qd.subscribe." : null);
+        }
+
+        private Role getRole() {
+            return role;
         }
 
         @Override
@@ -685,13 +694,26 @@ public class DXEndpointImpl extends ExtensibleDXEndpoint implements MessageConne
 
         @Override
         public DXEndpoint build() {
-            loadProperties();
+            // Create endpoints
+            QDEndpoint qdEndpoint = createQdEndpoint(null);
+            DXEndpointImpl dxEndpoint = createDxEndpoint(qdEndpoint);
+            // Initialize connectivity
+            dxEndpoint.initConnectivity();
+            return dxEndpoint;
+        }
+
+        private QDEndpoint createQdEndpoint(DataScheme scheme) {
+            // Populate properties from additional sources (file, system, class resource)
+            loadProperties(role);
+
             // Create scheme
-            DataScheme scheme = QDFactory.getDefaultScheme();
-            if (scheme == DXFeedScheme.getInstance()) {
-                scheme = DXFeedScheme.withProperties(new SchemeProperties(props));
-            } else if (scheme instanceof ConfigurableDataScheme) {
-                scheme = ((ConfigurableDataScheme) scheme).withProperties(props);
+            if (scheme == null) {
+                scheme = QDFactory.getDefaultScheme();
+                if (scheme == DXFeedScheme.getInstance()) {
+                    scheme = DXFeedScheme.withProperties(new SchemeProperties(props));
+                } else if (scheme instanceof ConfigurableDataScheme) {
+                    scheme = ((ConfigurableDataScheme) scheme).withProperties(props);
+                }
             }
             // Resolve properties
             boolean isEventTime = Boolean.parseBoolean(
@@ -699,15 +721,18 @@ public class DXEndpointImpl extends ExtensibleDXEndpoint implements MessageConne
             boolean isStoreEverything = Boolean.parseBoolean(
                 props.getProperty(DXENDPOINT_STORE_EVERYTHING_PROPERTY, "false"));
 
-            // create QD endpoint
-            QDEndpoint qdEndpoint = qdEndpointBuilder
+            if (role != null) {
+                qdEndpointBuilder.withCollectors(getRoleContracts(role));
+            }
+            return qdEndpointBuilder
                 .withProperties(props)
-                .withCollectors(getRoleContracts(role))
                 .withScheme(scheme)
                 .withEventTimeSequence(isEventTime)
                 .withStoreEverything(isStoreEverything)
                 .build();
-            
+        }
+
+        private DXEndpointImpl createDxEndpoint(QDEndpoint qdEndpoint) {
             // log DXEndpoint properties
             for (Map.Entry<Object, Object> entry : new TreeMap<>(props).entrySet()) {
                 String key = (String) entry.getKey();
@@ -716,33 +741,22 @@ public class DXEndpointImpl extends ExtensibleDXEndpoint implements MessageConne
                         (MASKED_PROPERTIES.contains(key) ? "****" : props.getProperty(key)));
                 }
             }
-            // create DXEndpoint
-            DXEndpointImpl dxEndpoint = new DXEndpointImpl(role, qdEndpoint, props, executor);
-            dxEndpoint.initConnectivity();
-            return dxEndpoint;
+            return new DXEndpointImpl(role, qdEndpoint, props, executor);
         }
 
-        private void loadProperties() {
-            String propFileKey;
-            switch (role) {
-            case FEED:
-            case ON_DEMAND_FEED:
-                propFileKey = DXFEED_PROPERTIES_PROPERTY;
-                break;
-            case PUBLISHER:
-                propFileKey = DXPUBLISHER_PROPERTIES_PROPERTY;
-                break;
-            default:
-                return; // properties are not supported
-            }
-            // resolve prop file name
-            String fileName = props.getProperty(propFileKey);
-            if (fileName == null)
-                fileName = SystemProperties.getProperty(propFileKey, null);
+        private void loadProperties(Role role) {
+            String propFileKey = getPropertiesFileKey(role);
+            String fileName = null;
+            if (propFileKey != null) {
+                // resolve prop file name
+                fileName = props.getProperty(propFileKey);
+                if (fileName == null)
+                    fileName = SystemProperties.getProperty(propFileKey, null);
 
-            // load from file
-            if (fileName != null)
-                loadPropertiesDefaultsFromFile(fileName, propFileKey);
+                // load from file
+                if (fileName != null)
+                    loadPropertiesDefaultsFromFile(fileName, propFileKey);
+            }
 
             // fill in last-resort defaults from system properties (but name)
             try {
@@ -752,43 +766,46 @@ public class DXEndpointImpl extends ExtensibleDXEndpoint implements MessageConne
             }
 
             // and load very last defaults from resource if file was not explicitly specified
-            if (fileName == null) {
+            if (propFileKey != null && fileName == null) {
                 String resourceName = "/" + propFileKey;
                 loadPropertiesDefaultsFromStream(DXEndpointImpl.class.getResourceAsStream(resourceName),
                     "resource '" + resourceName + "'", propFileKey);
             }
+        }
+
+        private static String getPropertiesFileKey(Role role) {
+            if (role == Role.FEED || role == Role.ON_DEMAND_FEED)
+                return DXFEED_PROPERTIES_PROPERTY;
+            if (role == Role.PUBLISHER)
+                return DXPUBLISHER_PROPERTIES_PROPERTY;
+            return null;
         }
     }
 
     @ServiceProvider
     public static class BuilderRMIImpl extends RMIEndpointImpl.Builder {
 
-        private QDEndpoint.Builder qdEndpointBuilder = QDEndpoint.newBuilder();
+        // No role by default for RMIEndpoint
+        private final BuilderImpl dxEndpointBuilder = new BuilderImpl(null);
 
         @Override
         public RMIEndpoint build() {
+            dxEndpointBuilder.withProperties(props);
+            dxEndpointBuilder.withName(getOrCreateName());
+            Role role = dxEndpointBuilder.getRole();
+            
+            // Create endpoints
             DXEndpointImpl dxEndpoint = null;
-            qdEndpointBuilder.withProperties(props);
-            if (scheme == null) {
-                scheme = QDFactory.getDefaultScheme();
-                if (scheme == DXFeedScheme.getInstance())
-                    scheme = DXFeedScheme.withProperties(new SchemeProperties(props));
-                else if (scheme instanceof ConfigurableDataScheme)
-                    scheme = ((ConfigurableDataScheme)scheme).withProperties(props);
+            QDEndpoint qdEndpoint = dxEndpointBuilder.createQdEndpoint(scheme);
+            if (role != null) {
+                dxEndpoint = dxEndpointBuilder.createDxEndpoint(qdEndpoint);
+                if (role == Role.FEED) // feed needs RMI client
+                    side = side.withClient();
             }
-            qdEndpointBuilder.withScheme(scheme);
-            if (dxRole != null)
-                qdEndpointBuilder.withCollectors(getRoleContracts(dxRole));
-            qdEndpointBuilder.withName(getOrCreateName());
-            qdEndpointBuilder.withEventTimeSequence(
-                Boolean.parseBoolean(props.getProperty(DXENDPOINT_EVENT_TIME_PROPERTY, "false")));
-            QDEndpoint qdEndpoint = qdEndpointBuilder.build();
-            if (dxRole != null) // create dxEndpoint if dxRole is set
-                dxEndpoint = new DXEndpointImpl(dxRole, qdEndpoint, props);
-            if (dxRole == Role.FEED) // feed needs RMI client
-                side = side.withClient();
             RMIEndpointImpl rmiEndpoint = new RMIEndpointImpl(side, qdEndpoint,
-                (dxRole != null) ? getMessageAdapterFactory(qdEndpoint, dxRole) : null, dxEndpoint);
+                (role != null) ? getMessageAdapterFactory(qdEndpoint, role) : null, dxEndpoint);
+
+            // Initialize connectivity
             if (dxEndpoint != null) {
                 dxEndpoint.rmiEndpoint = rmiEndpoint; // store rmiEndpoint's reference
                 dxEndpoint.initConnectivity();
@@ -797,10 +814,16 @@ public class DXEndpointImpl extends ExtensibleDXEndpoint implements MessageConne
         }
 
         @Override
+        public RMIEndpoint.Builder withRole(Role role) {
+            RMIEndpoint.Builder builder = super.withRole(role);
+            dxEndpointBuilder.withRole(role);
+            return builder;
+        }
+
+        @Override
         public boolean supportsProperty(String key) {
             return super.supportsProperty(key) ||
-                DXEndpointImpl.supportsProperty(key) ||
-                qdEndpointBuilder.supportsProperty(key);
+                dxEndpointBuilder.supportsProperty(key);
         }
     }
 

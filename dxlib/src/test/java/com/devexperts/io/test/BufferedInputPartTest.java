@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2023 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -11,11 +11,16 @@
  */
 package com.devexperts.io.test;
 
+import com.devexperts.io.BufferedInput;
 import com.devexperts.io.BufferedInputPart;
 import com.devexperts.io.ByteArrayInput;
+import com.devexperts.io.ByteArrayOutput;
+import com.devexperts.io.IOUtil;
+import com.devexperts.io.Marshaller;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.HashMap;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
@@ -63,6 +68,46 @@ public class BufferedInputPartTest {
         readBytes(bip, pos, 5, 5); // expect full read
         readBytes(bip, pos + 5, 10, 5); // expect half of array
         readBytes(bip, pos + 10, 10, -1); // expect -1 at the end
+    }
+
+    @Test
+    public void testEncapsulatedLengthIsBoundedByPart() throws IOException {
+        ByteArrayInput in = createByteArrayInput();
+        in.mark();
+        BufferedInputPart bip = new BufferedInputPart(in, 10);
+        bip.checkEncapsulatedLength(10, 0, Integer.MAX_VALUE);
+        assertThrows(IOException.class, () -> bip.checkEncapsulatedLength(11, 0, Integer.MAX_VALUE));
+        readBytesByOne(bip, 0, 3);
+        bip.checkEncapsulatedLength(7, 0, Integer.MAX_VALUE);
+        assertThrows(IOException.class, () -> bip.checkEncapsulatedLength(8, 0, Integer.MAX_VALUE));
+        assertThrows(IOException.class, () -> bip.checkEncapsulatedLength(-2, -1, Integer.MAX_VALUE));
+    }
+
+    // Integer.MAX_VALUE passes the range check of every read below, and an array of that length
+    // exceeds the VM limit, so a length that is not checked against the part fails with OutOfMemoryError.
+    @Test
+    public void testReadLengthBeyondPart() throws IOException {
+        assertLengthBeyondPart(BufferedInput::readByteArray);
+        assertLengthBeyondPart(BufferedInput::readUTFString);
+        assertLengthBeyondPart(IOUtil::readCharArray);
+        assertLengthBeyondPart(in -> in.readMarshalled(Marshaller.SERIALIZATION));
+        assertLengthBeyondPart(in -> in.readProperties(new HashMap<>()));
+        assertLengthBeyondPart(BufferedInput::readObject);
+    }
+
+    private static void assertLengthBeyondPart(Read read) throws IOException {
+        ByteArrayOutput out = new ByteArrayOutput();
+        out.writeCompactLong(Integer.MAX_VALUE);
+        out.write(new byte[] {'A', 'B', 'C', 'D'});
+        ByteArrayInput in = new ByteArrayInput(out.toByteArray());
+        in.mark();
+        BufferedInputPart bip = new BufferedInputPart(in, out.getPosition());
+        IOException e = assertThrows(IOException.class, () -> read.read(bip));
+        assertEquals(IOException.class, e.getClass());
+    }
+
+    private interface Read {
+        void read(BufferedInput in) throws IOException;
     }
 
     private void readBytesByOne(BufferedInputPart bip, int base, int count) throws IOException {

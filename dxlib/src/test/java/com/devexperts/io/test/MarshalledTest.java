@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2023 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -121,5 +121,26 @@ public class MarshalledTest {
         }
         Arrays.sort(allocations);
         assertTrue("deserialization allocates too much memory", allocations[allocations.length / 2] < BIG_SIZE);
+    }
+
+    @Test
+    public void testToString() {
+        assertEquals("<marshalled: java.lang.IllegalStateException>",
+            Marshalled.forObject(new FailingToString()).toString());
+        assertEquals("<marshalled: java.lang.IllegalStateException>",
+            Marshalled.forObject(new Object[] { new FailingToString() }).toString());
+
+        Marshalled<Object> marshalled = Marshalled.forObject(new FailingToString());
+        int length = marshalled.getBytes().length;
+        assertEquals("<marshalled[" + length + "]: java.lang.IllegalStateException>", marshalled.toString());
+    }
+
+    private static class FailingToString implements Serializable {
+        private static final long serialVersionUID = 0;
+
+        @Override
+        public String toString() {
+            throw new IllegalStateException();
+        }
     }
 }

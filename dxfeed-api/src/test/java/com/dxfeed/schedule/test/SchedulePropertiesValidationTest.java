@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2023 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -16,7 +16,9 @@ import com.dxfeed.schedule.Schedule;
 import org.junit.Test;
 
 import java.io.InputStream;
+import java.util.Collections;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 
 /**
@@ -26,7 +28,7 @@ public class SchedulePropertiesValidationTest {
 
     /**
      * Errors in properties are ignored by Schedule class for program stability.
-     * This test sets the "schedule.properties" as defaults again now throwing exception on errors.
+     * This test verifies that "schedule.properties" has no problems.
      */
     @Test
     public void testDefaults() throws Exception {
@@ -38,7 +40,7 @@ public class SchedulePropertiesValidationTest {
                 out.setPosition(out.getPosition() + n);
                 out.ensureCapacity(out.getPosition() + 1000);
             }
-            Schedule.setDefaults(out.toByteArray());
+            assertEquals(Collections.emptyList(), Schedule.verifyDefaults(out.toByteArray()));
         }
     }
 }

@@ -162,9 +162,9 @@ import java.util.concurrent.Executor;
  * Default properties are loaded from "dxfeed.properties" or "dxpublisher.properties" file depending on
  * the {@link Role role} of created endpoint. "dxfeed.properties" is used for
  * {@link Role#FEED FEED} and {@link Role#ON_DEMAND_FEED ON_DEMAND_FEED},
- * "dxpublisher.properties" is used for
- * {@link Role#PUBLISHER PUBLISHER}.
- * {@link Role#STREAM_FEED STREAM_FEED} and {@link Role#LOCAL_HUB LOCAL_HUB} do not support properties file.
+ * "dxpublisher.properties" is used for {@link Role#PUBLISHER PUBLISHER}.
+ * {@link Role#STREAM_FEED STREAM_FEED}, {@link Role#STREAM_PUBLISHER STREAM_PUBLISHER} and
+ * {@link Role#LOCAL_HUB LOCAL_HUB} do not support properties file.
  *
  * <p>The location of this file can be specified using
  * {@link Builder#withProperty(String, String) withProperty}({@link #DXFEED_PROPERTIES_PROPERTY}, path) or

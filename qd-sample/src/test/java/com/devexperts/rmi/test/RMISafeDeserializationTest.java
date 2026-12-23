@@ -18,6 +18,7 @@ import com.devexperts.rmi.RMIException;
 import com.devexperts.rmi.RMIExceptionType;
 import com.devexperts.rmi.RMIOperation;
 import com.devexperts.rmi.RMIRequest;
+import com.devexperts.rmi.security.SecurityController;
 import com.devexperts.rmi.task.RMIServiceImplementation;
 import com.devexperts.test.isolated.Isolated;
 import com.devexperts.test.isolated.IsolatedRunner;
@@ -114,7 +115,7 @@ public class RMISafeDeserializationTest {
 
     @Test
     public void testBlacklistedSubject() {
-        connect(SerialClassContext.createSerialClassContext(null, null, Collections.singleton(Probe.class.getName())));
+        connect(blacklist(Probe.class));
         RMIException e = call(OPERATION, new Probe(SUBJECT, null), null);
 
         assertNotNull(e);
@@ -124,7 +125,7 @@ public class RMISafeDeserializationTest {
     }
 
     @Test
-    public void testBasSubject() {
+    public void testBadSubject() {
         connect(null);
         RMIException e = call(OPERATION, new Probe(SUBJECT, new IOException()), new Probe(PARAMETER, null));
 
@@ -147,7 +148,7 @@ public class RMISafeDeserializationTest {
 
     @Test
     public void testBlacklistedParameter() {
-        connect(SerialClassContext.createSerialClassContext(null, null, Collections.singleton(Probe.class.getName())));
+        connect(blacklist(Probe.class));
         RMIException e = call(OPERATION, Marshalled.NULL, new Probe(PARAMETER, null));
 
         assertNotNull(e);
@@ -175,15 +176,112 @@ public class RMISafeDeserializationTest {
         assertEquals("parameter reads", 1, reads(PARAMETER));
     }
 
+    @Test
+    public void testSecurityControllerReceivesSubjectBeforeParameters() {
+        RecordingSecurityController controller = new RecordingSecurityController(true);
+        server.setSecurityController(controller);
+        connect(null);
+        RMIException e = call(OPERATION, new Probe(SUBJECT, null), new Probe(PARAMETER, null));
+
+        assertNull(e);
+        assertEquals("subject reads in security controller", 1, controller.subjectReads);
+        assertEquals("parameter reads in security controller before operation", 0, controller.parameterReads);
+        assertEquals("parameter reads", 1, reads(PARAMETER));
+    }
+
+    @Test
+    public void testRejectedBySecurityControllerParametersNotRead() {
+        server.setSecurityController(new RecordingSecurityController(false));
+        connect(null);
+        RMIException e = call(OPERATION, new Probe(SUBJECT, null), new Probe(PARAMETER, null));
+
+        assertNotNull(e);
+        assertEquals(RMIExceptionType.SECURITY_VIOLATION, e.getType());
+        assertEquals("subject reads", 1, reads(SUBJECT));
+        assertEquals("parameter reads", 0, reads(PARAMETER));
+    }
+
+    @Test
+    public void testEndpointContextAppliesToSubjectByDefault() {
+        assertNull(server.getSubjectSerialClassContext());
+        // the service allows Probe
+        connect(blacklist(Probe.class), null);
+        RMIException e = call(OPERATION, new Probe(SUBJECT, null), new Probe(PARAMETER, null));
+
+        assertNotNull(e);
+        assertEquals(RMIExceptionType.SUBJECT_UNMARSHALLING_ERROR, e.getType());
+        assertEquals("subject reads", 0, reads(SUBJECT));
+        assertEquals("parameter reads", 0, reads(PARAMETER));
+    }
+
+    @Test
+    public void testSubjectAcceptedBySubjectContext() {
+        server.setSubjectSerialClassContext(whitelist(Token.class));
+        connect(null);
+        RMIException e = call(OPERATION, new Token(), new Probe(PARAMETER, null));
+
+        assertNull(e);
+        assertEquals("parameter reads", 1, reads(PARAMETER));
+    }
+
+    @Test
+    public void testSubjectRejectedBySubjectContext() {
+        server.setSubjectSerialClassContext(whitelist(Token.class));
+        // the endpoint and the service allow Probe
+        connect(null);
+        RMIException e = call(OPERATION, new Probe(SUBJECT, null), new Probe(PARAMETER, null));
+
+        assertNotNull(e);
+        assertEquals(RMIExceptionType.SUBJECT_UNMARSHALLING_ERROR, e.getType());
+        assertEquals("subject reads", 0, reads(SUBJECT));
+        assertEquals("parameter reads", 0, reads(PARAMETER));
+    }
+
+    @Test
+    public void testSubjectContextNotCombinedWithEndpointContext() {
+        server.setSubjectSerialClassContext(whitelist(Probe.class));
+        connect(blacklist(Probe.class));
+        RMIException e = call(OPERATION, new Probe(SUBJECT, null), null);
+
+        assertNull(e);
+        assertEquals("subject reads", 1, reads(SUBJECT));
+    }
+
+    @Test
+    public void testSubjectContextResetToEndpointContext() {
+        server.setSubjectSerialClassContext(whitelist(Probe.class));
+        server.setSubjectSerialClassContext(null);
+        connect(blacklist(Probe.class));
+        RMIException e = call(OPERATION, new Probe(SUBJECT, null), null);
+
+        assertNotNull(e);
+        assertEquals(RMIExceptionType.SUBJECT_UNMARSHALLING_ERROR, e.getType());
+        assertEquals("subject reads", 0, reads(SUBJECT));
+    }
+
+    private SerialClassContext whitelist(Class<?> c) {
+        // Use class's ClassLoader to avoid IsolatedClassLoader problems
+        return SerialClassContext.createSerialClassContext(
+            getClass().getClassLoader(), Collections.singleton(c.getName()), null);
+    }
+
+    private SerialClassContext blacklist(Class<Probe> c) {
+        // Use class's ClassLoader to avoid IsolatedClassLoader problems
+        return SerialClassContext.createSerialClassContext(
+            getClass().getClassLoader(), null, Collections.singleton(c.getName()));
+    }
+
     private void connect(SerialClassContext serialContext) {
+        connect(serialContext, serialContext);
+    }
+
+    private void connect(SerialClassContext endpointContext, SerialClassContext serviceContext) {
         RMIServiceImplementation<TestService> service =
             new RMIServiceImplementation<>(new TestServiceImpl(), TestService.class);
-        if (serialContext == null) {
-            // Use class's ClassLoader to avoid IsolatedClassLoader problems
-            serialContext = SerialClassContext.getDefaultSerialContext(getClass().getClassLoader());
-        }
-        service.setSerialClassContext(serialContext);
-        server.setSerialClassContext(serialContext);
+        // Use class's ClassLoader to avoid IsolatedClassLoader problems
+        SerialClassContext defaultContext = SerialClassContext.getDefaultSerialContext(getClass().getClassLoader());
+        service.setSerialClassContext(serviceContext != null ? serviceContext : defaultContext);
+        server.setSerialClassContext(endpointContext != null ? endpointContext : defaultContext);
         server.getServer().export(service);
         NTU.connectPair(server, client);
     }
@@ -236,6 +334,35 @@ public class RMISafeDeserializationTest {
         @Override
         public String toString() {
             return "Probe{" + role + ", " + e + "}";
+        }
+    }
+
+    public static class Token implements Serializable {
+        private static final long serialVersionUID = 0L;
+    }
+
+    private static class RecordingSecurityController implements SecurityController {
+        private final boolean allow;
+        // -1 until doAs is called
+        volatile int subjectReads = -1;
+        volatile int parameterReads = -1;
+
+        RecordingSecurityController(boolean allow) {
+            this.allow = allow;
+        }
+
+        @Override
+        public Object getSubject() {
+            return null;
+        }
+
+        @Override
+        public void doAs(Object subject, Runnable action) {
+            subjectReads = reads(SUBJECT);
+            parameterReads = reads(PARAMETER);
+            if (!allow)
+                throw new SecurityException();
+            action.run();
         }
     }
 }

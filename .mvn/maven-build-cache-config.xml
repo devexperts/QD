@@ -16,6 +16,7 @@
                 <dirName>generated-resources</dirName>
                 <dirName>test-classes</dirName>
                 <dirName>generated-test-sources</dirName>
+                <dirName>jaxb2</dirName> <!-- dxfeed-api: jaxb2-maven-plugin stale flag: staged and restored together with generated-resources -->
                 <dirName>for-classloader-test</dirName> <!-- qd-sample tests specific -->
             </dirNames>
         </attachedOutputs>

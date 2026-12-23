@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2023 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -18,6 +18,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.IOException;
+import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -26,26 +27,37 @@ import static org.junit.Assert.assertFalse;
 @Isolated({"com.dxfeed.schedule"})
 public class ScheduleDefaultTest {
 
+    /**
+     * Test verifies that updates of global defaults with setDefaults are correctly applied
+     * to already acquired shared schedules.
+     */
     @Test
     public void testDefaults() throws IOException {
         int goodHoliday = 20170111;
         int badHoliday = 20170118;
         int worstHoliday = 20170125;
-        String def = "date=30000101-000000+0000\n\nhd.GOOD=\\\n" + goodHoliday + ",\\\n\n";
+        String def = "date=30000101-000000+0000\n" +
+            "tv.XNYS=name=NYSE;tz=GMT;0=\n" +  // mute default Schedule.NYSE initialization
+            "hd.GOOD=\\\n" + goodHoliday + ",\\\n\n";
         // test that changing defaults works by adding new holidays list
-        Schedule.setDefaults(def.getBytes());
+        setVerifiedDefaults(def);
         Schedule goodSchedule = Schedule.getInstance("(tz=GMT;0=;hd=GOOD)");
         checkHoliday(goodSchedule, goodHoliday);
         // test that changing defaults works again by adding yet another holidays list
-        Schedule.setDefaults((def + "hd.BAD=\\\n" + badHoliday + ",\\").getBytes());
+        setVerifiedDefaults(def + "hd.BAD=\\\n" + badHoliday + ",\\");
         Schedule badSchedule = Schedule.getInstance("(tz=GMT;0=;hd=BAD)");
         checkHoliday(goodSchedule, goodHoliday);
         checkHoliday(badSchedule, badHoliday);
         // test that replacing holidays list with new value works and affects old schedule instance
-        Schedule.setDefaults((def + "hd.BAD=\\\n" + worstHoliday + ",\\").getBytes());
+        setVerifiedDefaults(def + "hd.BAD=\\\n" + worstHoliday + ",\\");
         checkHoliday(goodSchedule, goodHoliday);
         assertFalse(badSchedule.getDayByYearMonthDay(badHoliday).isHoliday());
         checkHoliday(badSchedule, worstHoliday);
+    }
+
+    private static void setVerifiedDefaults(String defaults) throws IOException {
+        assertEquals(Collections.emptyList(), Schedule.verifyDefaults(defaults.getBytes()));
+        Schedule.setDefaults(defaults.getBytes());
     }
 
     private void checkHoliday(Schedule schedule, int holiday) {

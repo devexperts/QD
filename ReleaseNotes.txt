@@ -1,3 +1,28 @@
+QDS 3.360:
+
+* [QD-1722] [Schedule] Schedule validator in API and qds Tools
+  - New methods Schedule.verifySchedule and Schedule.verifyDefaults for validation
+  - 'Instruments' tool validates all trading hours before writing a file. Option '--validate' selects
+    the mode: 'none', 'report', 'lenient' (default, fails without writing a file on a problem that makes
+    Schedule.getInstance fail) or 'strict' (fails on any problem). See "help Instruments" for more details.
+* [QD-1819] BUG FIX: QTP parser can allocate an unlimited amount of memory on a corrupted input
+  - BACKWARD-INCOMPATIBLE CHANGE: ByteArrayInput.readData() method is made final.
+    Use BufferedInput as a base class if you need to support incrementally supplying data on demand.
+* [QD-1820] BUG FIX: QTP parser can allocate an unlimited amount of memory on a corrupted record description
+  - New system property 'com.devexperts.qd.qtp.maxRecordId' defines the maximum record id accepted over QTP connection,
+    10000 by default.
+* [QD-1821] [Build] Support XSD generation with maven cache
+* [QD-1827] New Order source for TMX TSX/TSXV gates: TSX, TSXV
+* [QD-1830] BUG FIX: Fix Marshalled exception if calling toString() on bad object
+* [QD-1832] BUG FIX: Each endpoint builds its own data scheme when a "dxscheme.*" system property is set
+  - BACKWARD-INCOMPATIBLE CHANGE: DXEndpoint of roles STREAM_FEED, STREAM_PUBLISHER and LOCAL_HUB
+    takes defaults from system properties as other roles do
+  - BACKWARD-INCOMPATIBLE CHANGE: RMIEndpoint with a DXEndpoint role loads default properties as DXEndpoint
+    of that role does, thus, it connects to 'dxfeed.address' or 'dxpublisher.address' when one is set
+  - RMIEndpoint without a role uses system properties for its QDEndpoint's scheme
+* [QD-1833] [RMI] Support using a separate SerialClassContext for subjects
+  - Added 'setSubjectSerialClassContext' and 'getSubjectSerialClassContext' to RMIEndpoint class.
+
 QDS 3.359:
 
 * [QD-1746] [Schedule] Support 23/5 and CAD

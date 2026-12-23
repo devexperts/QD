@@ -11,6 +11,8 @@
  */
 package com.dxfeed.schedule;
 
+import com.devexperts.annotation.Experimental;
+import com.devexperts.annotation.Internal;
 import com.devexperts.io.ByteArrayInput;
 import com.devexperts.io.StreamCompression;
 import com.devexperts.io.URLInputStream;
@@ -36,6 +38,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
@@ -46,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.PrimitiveIterator;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -63,6 +67,8 @@ import java.util.regex.Pattern;
 public final class Schedule {
     private static final Logging log = Logging.getLogging(Schedule.class);
 
+    private static final ErrorHandler LENIENT = log::warn;
+
     private static final String CACHE_LIMIT_PROPERTY = "com.dxfeed.schedule.cache";
     private static final String DOWNLOAD_PROPERTY = "com.dxfeed.schedule.download";
     private static final String DOWNLOAD_AUTO = "http://downloads.dxfeed.com/schedule/schedule.zip,1d";
@@ -78,6 +84,10 @@ public final class Schedule {
      * Default Schedule for NYSE exchange.
      */
     public static final Schedule NYSE;
+
+    private static final Set<String> KNOWN_PROP_KEYS = Collections.unmodifiableSet(IndexedSet.of(
+        "name", "tz", "hd", "sd", "sds", "hds", "td", "de", "rt"
+    ));
 
     /**
      * Returns default schedule instance for specified instrument profile.
@@ -122,6 +132,33 @@ public final class Schedule {
                 return getSchedule(hours.substring(start, close + 1));
         }
         throw new NoSuchElementException("could not find schedule for trading venue " + venue + " in " + hours);
+    }
+
+    /**
+     * Verifies a schedule definition against the current defaults and returns non-critical problems that
+     * {@link #getInstance(String)} only logs, or an empty list. It throws an exception on a critical problem.
+     * <p>
+     * NOTE: It does not cache a schedule instance.
+     *
+     * @param scheduleDefinition schedule definition to verify
+     * @throws IllegalArgumentException if {@link #getInstance(String)} rejects the schedule definition
+     */
+    @Experimental
+    public static List<String> verifySchedule(String scheduleDefinition) {
+        List<String> problems = new ArrayList<>();
+        verifySchedule(scheduleDefinition, problems::add);
+        return problems;
+    }
+
+    /**
+     * Verifies a schedule definition against the current defaults and passes each problem that
+     * {@link #getInstance(String)} only logs to the specified handler.
+     *
+     * @throws IllegalArgumentException if {@link #getInstance(String)} rejects the schedule definition
+     */
+    @Internal
+    static void verifySchedule(String scheduleDefinition, ErrorHandler errorHandler) {
+        new Schedule(scheduleDefinition, DEFAULTS, errorHandler);
     }
 
     /**
@@ -232,6 +269,23 @@ public final class Schedule {
         try (InputStream in = StreamCompression.detectCompressionByHeaderAndDecompress(new ByteArrayInput(data))) {
             setDefaults(in);
         }
+    }
+
+    /**
+     * Verifies defaults without setting them and returns non-critical problems that {@link #setDefaults(byte[])}
+     * only logs, or an empty list. It throws an exception on a critical problem.
+     *
+     * @param data content of default data, optionally compressed
+     * @throws IOException If an I/O error occurs during reading or decompression
+     * @throws IllegalArgumentException if {@link #setDefaults(byte[])} rejects the defaults
+     */
+    @Experimental
+    public static List<String> verifyDefaults(byte[] data) throws IOException {
+        List<String> problems = new ArrayList<>();
+        try (InputStream in = StreamCompression.detectCompressionByHeaderAndDecompress(new ByteArrayInput(data))) {
+            parseDefaults(in, problems::add);
+        }
+        return problems;
     }
 
     // ========== Instance API ==========
@@ -474,7 +528,7 @@ public final class Schedule {
         }
 
         // Expects "[+-]*hhmm(ss)?"
-        TimeDef(String scheduleDefinition, String def) {
+        TimeDef(String def, ErrorHandler errorHandler, String scheduleDefinition) {
             int d = 0;
             int i = 0;
             for (; i < def.length(); i++)
@@ -491,7 +545,8 @@ public final class Schedule {
             minute = parse2(def, i + 2);
             second = def.length() > i + 4 ? parse2(def, i + 4) : 0;
             if (hour == 24 && minute == 0 && second == 0) {
-                log.warn("Deprecated time spec " + def + " in " + scheduleDefinition + ". Preferred spec: +0000");
+                errorHandler.report(
+                    "Deprecated time spec " + def + " in " + scheduleDefinition + ". Preferred spec: +0000");
             } else if (hour >= 24 || minute >= 60 || second >= 60) {
                 throw new IllegalArgumentException("illegal time " + def + " in " + scheduleDefinition);
             }
@@ -570,7 +625,9 @@ public final class Schedule {
         final TimeDef resetTime;
         final SessionDef[] sessions;
 
-        DayDef(String scheduleDefinition, TimeDef dayStart, TimeDef dayEnd, TimeDef resetTime, String def) {
+        DayDef(TimeDef dayStart, TimeDef dayEnd, TimeDef resetTime, String def, ErrorHandler errorHandler,
+            String scheduleDefinition)
+        {
             List<SessionDef> s = new ArrayList<>();
             Matcher m = GROUP_SEARCH.matcher(def);
             int matched = 0;
@@ -579,7 +636,7 @@ public final class Schedule {
                     matched = m.end();
                 String key = m.group(1);
                 if (key.equalsIgnoreCase("rt")) {
-                    resetTime = new TimeDef(scheduleDefinition, m.group(2));
+                    resetTime = new TimeDef(m.group(2), errorHandler, scheduleDefinition);
                 } else {
                     SessionType type =
                         key.equalsIgnoreCase("d") ? SessionType.NO_TRADING :
@@ -597,8 +654,8 @@ public final class Schedule {
                     if (mm == null)
                         throw new IllegalArgumentException("unmatched data in " + def + " in " + scheduleDefinition);
                     while (mm.find()) {
-                        TimeDef td1 = new TimeDef(scheduleDefinition, mm.group(1));
-                        TimeDef td2 = new TimeDef(scheduleDefinition, mm.group(2));
+                        TimeDef td1 = new TimeDef(mm.group(1), errorHandler, scheduleDefinition);
+                        TimeDef td2 = new TimeDef(mm.group(2), errorHandler, scheduleDefinition);
                         if (td1.compareTo(td2) > 0) {
                             throw new IllegalArgumentException(
                                 "illegal session period " + mm.group() + " in " + def + " in " + scheduleDefinition);
@@ -631,17 +688,22 @@ public final class Schedule {
             if (s.isEmpty()) {
                 s.add(new SessionDef(SessionType.NO_TRADING, dayStart, dayEnd));
             } else {
-                for (int i = 1; i < s.size(); i++) // Note: size() changes dynamically in fillGap()
-                    fillGap(scheduleDefinition, s, i, s.get(i - 1).end, s.get(i).start);
-                fillGap(scheduleDefinition, s, 0, dayStart, s.get(0).start);
-                fillGap(scheduleDefinition, s, s.size(), s.get(s.size() - 1).end, dayEnd);
+                for (int i = 1; i < s.size(); i++) { // Note: size() changes dynamically in fillGap()
+                    fillGap(s, i, s.get(i - 1).end, s.get(i).start, scheduleDefinition);
+                }
+                fillGap(s, 0, dayStart, s.get(0).start, scheduleDefinition);
+                fillGap(s, s.size(), s.get(s.size() - 1).end, dayEnd, scheduleDefinition);
             }
             sessions = s.toArray(new SessionDef[s.size()]);
         }
 
-        private static void fillGap(String scheduleDefinition, List<SessionDef> s, int index, TimeDef start, TimeDef end) {
-            if (start.compareTo(end) > 0)
-                throw new IllegalArgumentException("illegal session order at " + index + " for " + start + " and " + end + " in " + scheduleDefinition);
+        private static void fillGap(List<SessionDef> s, int index, TimeDef start, TimeDef end,
+            String scheduleDefinition)
+        {
+            if (start.compareTo(end) > 0) {
+                throw new IllegalArgumentException("Illegal session order at " + index +
+                    " for " + start + " and " + end + " in " + scheduleDefinition);
+            }
             if (start.compareTo(end) < 0)
                 s.add(index, new SessionDef(SessionType.NO_TRADING, start, end));
         }
@@ -660,7 +722,9 @@ public final class Schedule {
     private static final Pattern SDS_EC_PATTERN = Pattern.compile("ec([0-9]{4})");
     private static final Pattern HDS_JNTD_PATTERN = Pattern.compile("jntd([0-9])");
 
-    private static Matcher getStrategy(String def, Map<String, String> props, String key, String name, Pattern pattern) {
+    private static Matcher getStrategy(Map<String, String> props, String key, String name, Pattern pattern,
+        ErrorHandler errorHandler, String scheduleDefinition)
+    {
         String value = props.get(key);
         if (value == null || value.isEmpty())
             return null;
@@ -670,7 +734,7 @@ public final class Schedule {
                 // In case of unknown strategy - log it and ignore it as if none were specified. For compatibility.
                 // Once several different strategies are supported - this warning shall be moved elsewhere
                 // or method signature shall be changed to avoid misreporting of "unknown" strategy.
-                log.warn("Unknown " + key + " strategy " + m.group(1) + " for " + def);
+                errorHandler.report("Unknown " + key + " strategy " + m.group(1) + " in " + scheduleDefinition);
                 return null;
             }
             Matcher result = pattern.matcher(value);
@@ -679,7 +743,7 @@ public final class Schedule {
             // If strategy does not match specified pattern - fall through to throw exception below.
         }
         // If property does not match neither generic strategy pattern nor specific strategy pattern - throw exception.
-        throw new IllegalArgumentException("broken " + key + " strategy for " + def);
+        throw new IllegalArgumentException("broken " + key + " strategy in " + scheduleDefinition);
     }
 
     final String def;
@@ -702,14 +766,17 @@ public final class Schedule {
     private final AtomicLong creationCounter = new AtomicLong();
     private final AtomicLong usageCounter = new AtomicLong();
 
+    private final ErrorHandler errorHandler;
+
     private Schedule(String def) {
-        this(def, DEFAULTS); // Atomic volatile read.
+        this(def, DEFAULTS, LENIENT); // Atomic volatile read.
     }
 
-    private Schedule(String def, Defaults defaults) {
+    private Schedule(String def, Defaults defaults, ErrorHandler errorHandler) {
         if (!VENUE_PATTERN.matcher(def).matches())
             throw new IllegalArgumentException("broken schedule " + def);
         this.def = def;
+        this.errorHandler = errorHandler;
         init(defaults);
     }
 
@@ -718,24 +785,24 @@ public final class Schedule {
         Map<String, String> props = new BumpingLinkedHashMap<>();
         if (defaults.venues.containsKey(venue))
             props.putAll(defaults.venues.get(venue));
-        props.putAll(readProps(def.substring(def.indexOf('(') + 1, def.length() - 1)));
+        props.putAll(readProps(def.substring(def.indexOf('(') + 1, def.length() - 1), errorHandler, def));
         String name = props.get("name");
         if (name == null)
             name = venue;
         String tz = props.get("tz");
         if (tz == null || tz.isEmpty())
-            throw new IllegalArgumentException("missing time zone for " + def);
+            throw new IllegalArgumentException("Missing time zone in " + def);
         TimeZone timeZone;
         try {
             timeZone = TimeUtil.getTimeZone(tz);
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("unknown time zone for " + def + ": " + tz);
+            throw new IllegalArgumentException("Unknown time zone in " + def + ": " + tz);
         }
-        LongHashSet holidays = readDays("holiday", defaults.holidays, props.get("hd"));
-        LongHashSet shortdays = readDays("short", defaults.shortdays, props.get("sd"));
-        Matcher ec = getStrategy(def, props, "sds", "ec", SDS_EC_PATTERN);
-        long earlyClose = ec == null ? 0 : new TimeDef(def, ec.group(1)).offset();
-        Matcher jntd = getStrategy(def, props, "hds", "jntd", HDS_JNTD_PATTERN);
+        LongHashSet holidays = readDays("holiday", defaults.holidays, props.get("hd"), errorHandler);
+        LongHashSet shortdays = readDays("short", defaults.shortdays, props.get("sd"), errorHandler);
+        Matcher ec = getStrategy(props, "sds", "ec", SDS_EC_PATTERN, errorHandler, def);
+        long earlyClose = ec == null ? 0 : new TimeDef(ec.group(1), errorHandler, def).offset();
+        Matcher jntd = getStrategy(props, "hds", "jntd", HDS_JNTD_PATTERN, errorHandler, def);
         int joinNextTradingDay = jntd == null ? 0 : Integer.parseInt(jntd.group(1));
         String td = props.get("td");
         if (td == null)
@@ -745,23 +812,27 @@ public final class Schedule {
             de = "+0000";
         String rt = props.get("rt");
 
-        TimeDef dayEnd = new TimeDef(def, de);
+        TimeDef dayEnd = new TimeDef(de, errorHandler, def);
         TimeDef dayStart = new TimeDef(dayEnd, -1);
-        TimeDef resetTime = rt == null ? null : new TimeDef(def, rt);
+        TimeDef resetTime = rt == null ? null : new TimeDef(rt, errorHandler, def);
         DayDef[] weekDays = new DayDef[9];
         for (int i = 0; i <= 8; i++) {
             String s = props.get(String.valueOf(i));
             if (s != null)
-                weekDays[i] = new DayDef(def, dayStart, dayEnd, resetTime, s);
+                weekDays[i] = new DayDef(dayStart, dayEnd, resetTime, s, errorHandler, def);
         }
         if (weekDays[8] == null) {
             DayDef d0 = weekDays[0];
-            weekDays[8] = d0 == null ? new DayDef(def, dayStart, dayEnd, resetTime, "") : new DayDef(def, d0.dayStart, d0.dayEnd, d0.resetTime, "");
+            weekDays[8] = d0 == null ? new DayDef(dayStart, dayEnd, resetTime, "", errorHandler, def) :
+                new DayDef(d0.dayStart, d0.dayEnd, d0.resetTime, "", errorHandler, def);
         }
-        for (int i = 1; i <= 7; i++)
-            if (weekDays[i] == null)
-                if ((weekDays[i] = weekDays[td.indexOf('0' + i) >= 0 ? 0 : 8]) == null)
-                    throw new IllegalArgumentException("incomplete schedule for " + def);
+        for (int i = 1; i <= 7; i++) {
+            if (weekDays[i] == null) {
+                weekDays[i] = weekDays[td.indexOf('0' + i) >= 0 ? 0 : 8];
+                if (weekDays[i] == null)
+                    throw new IllegalArgumentException("Incomplete schedule in " + def);
+            }
+        }
 
         LongHashMap<DayStrategy> dayStrategies =
             buildDayStrategies(defaults, props, shortdays, weekDays, dayStart, dayEnd, resetTime, earlyClose);
@@ -793,8 +864,10 @@ public final class Schedule {
         for (Map.Entry<String, String> e : props.entrySet()) {
             LongHashSet referencedDays;
             DayStrategy dayStrategy;
-            if (isYearMonthDay(e.getKey())) {
-                int yearMonthDay = Integer.parseInt(e.getKey());
+            if (isEightDigits(e.getKey())) {
+                int yearMonthDay = checkYearMonthDay(e.getKey(), e.getKey());
+                if (yearMonthDay < 0)
+                    continue;
                 referencedDays = new LongHashSet();
                 referencedDays.add(yearMonthDay);
                 dayStrategy = parseDayStrategyString("def:" + e.getValue(), dayStart, dayEnd, resetTime);
@@ -922,31 +995,36 @@ public final class Schedule {
         for (String part : rule.split(",")) {
             if (part.equals("closed")) {
                 if (strategy.dayDef != null || strategy.isEarlyClose) {
-                    log.warn("Day had day definition or early close offset but was changed to closed by " + rule + " in " + def);
+                    errorHandler.report("Day had day definition or early close offset but was changed to closed by " +
+                        rule + " in " + def);
                     strategy = strategy.withDayDef(null).withEarlyClose(false).withEarlyCloseOffset(0);
                 }
                 strategy = strategy.withClosed(true);
             } else if (part.equals("normal")) {
                 if (strategy.dayDef != null || strategy.isClosed) {
-                    log.warn("Day had day definition or was closed but was changed to normal by " + rule + " in " + def);
+                    errorHandler.report("Day had day definition or was closed but was changed to normal by " +
+                        rule + " in " + def);
                     strategy = strategy.withDayDef(null).withClosed(false);
                 }
                 strategy = strategy.withForcedTradingDay(true);
             } else if (part.startsWith("def:")) {
                 if (strategy.isClosed || strategy.isForcedTradingDay) {
-                    log.warn("Day was closed or normal but was changed by day definition " + rule + " in " + def);
+                    errorHandler.report("Day was closed or normal but was changed by day definition " +
+                        rule + " in " + def);
                     strategy = strategy.withClosed(false).withForcedTradingDay(false);
                 }
-                strategy = strategy.withDayDef(new DayDef(def, dayStart, dayEnd, resetTime, part.substring(4)));
+                strategy = strategy.withDayDef(
+                    new DayDef(dayStart, dayEnd, resetTime, part.substring(4), errorHandler, def));
             } else if (part.startsWith("ec:")) {
                 if (strategy.isClosed) {
-                    log.warn("Day was closed but was changed to trading by early close offset " + rule + " in " + def);
+                    errorHandler.report("Day was closed but was changed to trading by early close offset " +
+                        rule + " in " + def);
                     strategy = strategy.withClosed(false);
                 }
                 strategy = strategy.withEarlyClose(true)
-                    .withEarlyCloseOffset(new TimeDef(def, part.substring(3)).offset());
+                    .withEarlyCloseOffset(new TimeDef(part.substring(3), errorHandler, def).offset());
             } else {
-                log.warn("Unknown day strategy part: " + part + " in " + def);
+                errorHandler.report("Unknown day strategy part: " + part + " in " + def);
             }
         }
 
@@ -954,9 +1032,12 @@ public final class Schedule {
     }
 
     private LongHashSet getReferencedDays(String key, Defaults defaults) {
-        if (isYearMonthDay(key)) {
+        if (isEightDigits(key)) {
+            int yearMonthDay = checkYearMonthDay(key, "ds." + key);
+            if (yearMonthDay < 0)
+                return EMPTY_SET;
             LongHashSet days = new LongHashSet();
-            days.add(Integer.parseInt(key));
+            days.add(yearMonthDay);
             return days;
         } else {
             Map<String, LongHashSet> refs;
@@ -967,9 +1048,11 @@ public final class Schedule {
             } else if (key.startsWith("xd.")) {
                 refs = defaults.specialdays;
             } else {
-                log.warn("Unknown day reference " + key + " in " + def);
+                errorHandler.report("Unknown day reference ds." + key + " in " + def);
                 return EMPTY_SET;
             }
+            if (key.length() == 3)
+                throw new IllegalArgumentException("Unknown day reference ds." + key + " in " + def);
             key = key.substring(3); // remove prefix "hd.", "sd." or "xd."
             LongHashSet ref = refs.get(key);
             if (ref == null)
@@ -979,8 +1062,30 @@ public final class Schedule {
         }
     }
 
-    private static boolean isYearMonthDay(String s) {
-        return parseYearMonthDay(s) > 0;
+    /**
+     * @return the date, or -1 if the month is invalid; an invalid month or day of month is reported
+     */
+    private int checkYearMonthDay(String digits, String key) {
+        int yearMonthDay = parseYearMonthDay(digits);
+        if (yearMonthDay < 0 || !hasValidDayOfMonth(yearMonthDay))
+            errorHandler.report("Invalid day format: " + key + " in " + def);
+        return yearMonthDay;
+    }
+
+    private static boolean isEightDigits(String s) {
+        if (s.length() != 8)
+            return false;
+        for (int i = 0; i < 8; i++) {
+            char ch = s.charAt(i);
+            if (ch < '0' || ch > '9')
+                return false;
+        }
+        return true;
+    }
+
+    private static boolean hasValidDayOfMonth(int yearMonthDay) {
+        int d = yearMonthDay % 100;
+        return d >= 1 && d <= YearMonth.of(yearMonthDay / 10000, yearMonthDay / 100 % 100).lengthOfMonth();
     }
 
     private static int parseYearMonthDay(String s) {
@@ -1040,7 +1145,7 @@ public final class Schedule {
             SessionDef session = dayDef.sessions[lastRegular];
             long time = getTimeByDayId(dayId);
             if (session.isTooShort(calendar, time, earlyCloseOffset)) {
-                log.warn("Last regular session of short day " + yearMonthDay +
+                errorHandler.report("Last regular session of short day " + yearMonthDay +
                     " in " + def + " is too short for early close strategy. Day won't be shortened.");
                 return true;
             }
@@ -1279,7 +1384,8 @@ public final class Schedule {
      */
     private DayStrategy getBaseStrategyForDate(int dayId, int yearMonthDay) {
         DayStrategy override = dayOverrides.get(yearMonthDay);
-        if (override != null) return override;
+        if (override != null)
+            return override;
 
         DayStrategy strategy = DayStrategy.EMPTY.withDayDef(weekDays[dayOfWeek(dayId)]);
 
@@ -1301,14 +1407,28 @@ public final class Schedule {
     }
 
     private static int getLastRegularSessionIndex(DayDef def) {
-        for (int i = def.sessions.length - 1; i >= 0; i--)
+        for (int i = def.sessions.length - 1; i >= 0; i--) {
             if (def.sessions[i].type == SessionType.REGULAR)
                 return i;
+        }
         return def.sessions.length;
     }
 
     private static final LongHashSet EMPTY_SET = new LongHashSet();
     private static final LongHashMap<DayStrategy> EMPTY_MAP = new LongHashMap<>();
+
+    /**
+     * Receives the problems that do not prevent creating a schedule or loading defaults.
+     */
+    @Internal
+    @FunctionalInterface
+    interface ErrorHandler {
+        /**
+         * Invoked when schedule definition or defaults processing finds a recoverable problem;
+         * if method returns without exception, processing continues as if the problematic element were absent or valid
+         */
+        void report(String message);
+    }
 
     private static class Defaults {
         long date;
@@ -1323,7 +1443,8 @@ public final class Schedule {
 
     private static volatile Defaults DEFAULTS = new Defaults();
 
-    private static final SynchronizedIndexedSet<String, Schedule> SCHEDULES = SynchronizedIndexedSet.create((IndexerFunction<String, Schedule>) schedule -> schedule.def);
+    private static final SynchronizedIndexedSet<String, Schedule> SCHEDULES =
+        SynchronizedIndexedSet.create((IndexerFunction<String, Schedule>) schedule -> schedule.def);
 
     private static Schedule getSchedule(String def) {
         Schedule schedule = SCHEDULES.getByKey(def);
@@ -1346,6 +1467,27 @@ public final class Schedule {
     }
 
     private static String setDefaults(InputStream in) throws IOException {
+        Defaults newDef = parseDefaults(in, LENIENT);
+        Defaults oldDef = DEFAULTS; // Atomic volatile read.
+        if (newDef.date < oldDef.date)
+            return "older than current - ignored";
+        DEFAULTS = newDef; // Atomic volatile write.
+        if (newDef.holidays.equals(oldDef.holidays) && newDef.shortdays.equals(oldDef.shortdays) &&
+            newDef.venues.equals(oldDef.venues))
+        {
+            return "identical to current";
+        }
+        for (Schedule schedule : SCHEDULES) {
+            try {
+                schedule.init(newDef);
+            } catch (Throwable t) {
+                log.error("Unexpected error", t);
+            }
+        }
+        return "newer than current - applied";
+    }
+
+    private static Defaults parseDefaults(InputStream in, ErrorHandler errorHandler) throws IOException {
         Defaults newDef = new Defaults();
         //noinspection IOResourceOpenedButNotSafelyClosed
         BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
@@ -1367,41 +1509,35 @@ public final class Schedule {
                 continue;
             String key = line.substring(0, eq);
             String subkey = key.substring(dot + 1);
+            if (subkey.isEmpty())
+                errorHandler.report("Empty name in " + line);
             String value = line.substring(eq + 1);
             if (key.startsWith("hd.")) {
-                if (newDef.holidays.put(subkey, readDays("holiday", newDef.holidays, value)) != null)
+                if (newDef.holidays.put(subkey, readDays("holiday", newDef.holidays, value, errorHandler)) != null)
                     throw new IllegalArgumentException("duplicate holiday list " + line);
             } else if (key.startsWith("sd.")) {
-                if (newDef.shortdays.put(subkey, readDays("short", newDef.shortdays, value)) != null)
+                if (newDef.shortdays.put(subkey, readDays("short", newDef.shortdays, value, errorHandler)) != null)
                     throw new IllegalArgumentException("duplicate short day list " + line);
             } else if (key.startsWith("xd.")) {
-                if (newDef.specialdays.put(subkey, readDays("special", newDef.specialdays, value)) != null)
+                LongHashSet days = readDays("special", newDef.specialdays, value, errorHandler);
+                if (newDef.specialdays.put(subkey, days) != null)
                     throw new IllegalArgumentException("duplicate special day list " + line);
             } else if (key.startsWith("tv.")) {
-                if (newDef.venues.put(subkey, readProps(value)) != null)
+                if (newDef.venues.put(subkey, readProps(value, errorHandler, value)) != null)
                     throw new IllegalArgumentException("duplicate venue " + line);
             }
         }
         // Validate each venue using simple un-cached schedule
-        for (String venue : newDef.venues.keySet()) {
-            new Schedule(venue + "(0=)", newDef);
+        for (Map.Entry<String, LinkedHashMap<String, String>> e : newDef.venues.entrySet()) {
+            // templates without own 0= are meant to be overridden
+            new Schedule(e.getKey() + (e.getValue().containsKey("0") ? "()" : "(0=)"), newDef, errorHandler);
         }
-        Defaults oldDef = DEFAULTS; // Atomic volatile read.
-        if (newDef.date < oldDef.date)
-            return "older than current - ignored";
-        DEFAULTS = newDef; // Atomic volatile write.
-        if (newDef.holidays.equals(oldDef.holidays) && newDef.shortdays.equals(oldDef.shortdays) && newDef.venues.equals(oldDef.venues))
-            return "identical to current";
-        for (Schedule schedule : SCHEDULES)
-            try {
-                schedule.init(newDef);
-            } catch (Throwable t) {
-                log.error("Unexpected error", t);
-            }
-        return "newer than current - applied";
+        return newDef;
     }
 
-    private static LongHashSet readDays(String dayType, Map<String, LongHashSet> refs, String list) {
+    private static LongHashSet readDays(String dayType, Map<String, LongHashSet> refs, String list,
+        ErrorHandler errorHandler)
+    {
         if (list == null || list.isEmpty())
             return EMPTY_SET;
         LongHashSet days = new LongHashSet();
@@ -1417,9 +1553,11 @@ public final class Schedule {
             if (ref == null) {
                 try {
                     int d = parseYearMonthDay(s);
-                    if (d < 0) {
+                    if (d < 0)
                         throw new IllegalArgumentException("Invalid day format: " + s + " when parsing " + list);
-                    } else if (minus) {
+                    if (!hasValidDayOfMonth(d))
+                        errorHandler.report("Invalid day format: " + s + " when parsing " + list);
+                    if (minus) {
                         days.remove(d);
                     } else if (intersect) {
                         days.removeIf(day -> day != d);
@@ -1447,11 +1585,16 @@ public final class Schedule {
         return days;
     }
 
-    private static LinkedHashMap<String, String> readProps(String props) {
+    private static LinkedHashMap<String, String> readProps(String props,
+        ErrorHandler errorHandler, String scheduleDefinition)
+    {
         LinkedHashMap<String, String> m = new BumpingLinkedHashMap<>();
         for (String s : props.split(";")) {
             String[] ss = s.split("=", -1);
+            if (ss.length == 1 && !ss[0].isEmpty())
+                errorHandler.report("Property " + ss[0] + " without '=' in " + scheduleDefinition);
             for (int i = 0; i < ss.length - 1; i++) {
+                validateKey(ss[i], errorHandler, scheduleDefinition);
                 m.put(ss[i], ss[ss.length - 1]);
             }
         }
@@ -1478,5 +1621,28 @@ public final class Schedule {
                 put(e.getKey(), e.getValue());
             }
         }
+    }
+
+    // Dates and ds. references are checked where they are used
+    private static void validateKey(String key, ErrorHandler errorHandler, String scheduleDefinition) {
+        if (key.isEmpty()) {
+            errorHandler.report("Empty key in " + scheduleDefinition);
+        } else if (containsWhitespace(key)) {
+            errorHandler.report("Property key contains whitespace: " + key + " in " + scheduleDefinition);
+        } else if (key.length() == 1) {
+            char ch = key.charAt(0);
+            if (ch < '0' || ch > '8')
+                errorHandler.report("Suspicious one-symbol key " + key + " in " + scheduleDefinition);
+        } else if (!KNOWN_PROP_KEYS.contains(key) && !key.startsWith("ds.") && !isEightDigits(key)) {
+            errorHandler.report("Unknown key " + key + " in " + scheduleDefinition);
+        }
+    }
+
+    private static boolean containsWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i)))
+                return true;
+        }
+        return false;
     }
 }

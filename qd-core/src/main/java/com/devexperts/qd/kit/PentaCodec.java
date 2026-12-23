@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -379,8 +379,7 @@ public final class PentaCodec implements SymbolCodec {
 
         private void readUTF(BufferedInput in, Resolver resolver) throws IOException {
             long longUtfLength = in.readCompactLong();
-            if (longUtfLength < 0 || longUtfLength > Integer.MAX_VALUE)
-                throw new IOException("Illegal length");
+            in.checkEncapsulatedLength(longUtfLength, 0, Integer.MAX_VALUE);
             int utfLength = (int) longUtfLength;
             char[] chars = utfLength <= buffer.length ? buffer : new char[utfLength];
             resolve(chars, in.readUTFBody(utfLength, chars, 0), resolver);
@@ -388,8 +387,7 @@ public final class PentaCodec implements SymbolCodec {
 
         private void readCESU(BufferedInput in, Resolver resolver) throws IOException {
             long longLength = in.readCompactLong();
-            if (longLength < 0 || longLength > Integer.MAX_VALUE)
-                throw new IOException("Illegal length");
+            in.checkEncapsulatedLength(longLength, 0, Integer.MAX_VALUE);
             int length = (int) longLength;
             char[] chars = length <= buffer.length ? buffer : new char[length];
             for (int k = 0; k < length; k++) {

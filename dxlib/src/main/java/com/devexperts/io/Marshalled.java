@@ -59,7 +59,7 @@ public final class Marshalled<T> {
 
     /**
      * The null object for default {@link Marshaller#SERIALIZATION SERIALIZATION} marshaller.
-     * This object the the result of <code>{@link #forObject(Object) forObject}(<b>null</b>)</code>
+     * This object is the result of <code>{@link #forObject(Object) forObject}(<b>null</b>)</code>
      * invocation and of the <code>{@link #forBytes(byte[]) forBytes}(<b>null</b>)</code> invocation.
      * Both {@link #getObject() getObject} and {@link #getBytes() getBytes} methods on this
      * instance return {@code null}.
@@ -117,7 +117,6 @@ public final class Marshalled<T> {
      * @param bytes the byte array.
      * @return marshalled object.
      */
-    @SuppressWarnings("unchecked")
     public static Marshalled<Object> forBytes(byte[] bytes) {
         return bytes == null ? NULL :
             new Marshalled<>(UNDEFINED, bytes, Marshaller.SERIALIZATION, SerialClassContext.getDefaultSerialContext(null));
@@ -182,7 +181,7 @@ public final class Marshalled<T> {
 
     /**
      * Returns object representation of this marshalled object.
-     * This methods loads classes using a context class loader
+     * This method loads classes using a context class loader
      * (see {@link Thread#getContextClassLoader() Thread.getContextClassLoader}) or
      * using the same class loader that loaded classes for this {@code com.devexperts.io} package when
      * context class loader is not defined.
@@ -191,7 +190,6 @@ public final class Marshalled<T> {
      * @return object representation of this marshalled object.
      * @throws MarshallingException if object cannot be deserialized from its byte array
      */
-    @SuppressWarnings("unchecked")
     public T getObject() {
         T object = this.object;
         if (object != UNDEFINED)
@@ -228,6 +226,8 @@ public final class Marshalled<T> {
         MarshallingException exception = this.exception;
         if (exception != null)
             throw exception;
+
+        // Use try-catch for remote (possibly malicious) object handling for safety
         try {
             ByteArrayInput in = new ByteArrayInput(bytes);
             return this.object = marshaller.readObjectFrom(in, bytes.length, serialContext);
@@ -252,7 +252,6 @@ public final class Marshalled<T> {
      *
      * @return byte array representation of this marshalled object.
      */
-    @SuppressWarnings("unchecked")
     public byte[] getBytes() {
         byte[] bytes = this.bytes;
         if (bytes != UNDEFINED)
@@ -343,19 +342,20 @@ public final class Marshalled<T> {
      */
     @Override
     public String toString() {
-        T object = this.object;
-        if (object != UNDEFINED)
-            return LogUtil.deepToString(object);
-        MarshallingException exception = this.exception;
-        if (exception != null)
-            return "<marshalled[" + bytes.length + "]: " + exception + ">";
-        if (!FORCE_DESERIALIZE_FLAG)
-            return "<marshalled[" + bytes.length + "]>";
-
+        // Use try-catch for remote (possibly malicious) object handling for safety
         try {
+            T object = this.object;
+            if (object != UNDEFINED)
+                return LogUtil.deepToString(object);
+            MarshallingException exception = this.exception;
+            if (exception != null)
+                return "<marshalled[" + bytes.length + "]: " + exception + ">";
+            if (!FORCE_DESERIALIZE_FLAG)
+                return "<marshalled[" + bytes.length + "]>";
             return LogUtil.deepToString(getObject());
         } catch (Throwable e) {
-            return "<marshalled[" + bytes.length + "]: " + e + ">";
+            byte[] bytes = this.bytes;
+            return (bytes == UNDEFINED ? "<marshalled: " : "<marshalled[" + bytes.length + "]: ") + e + ">";
         }
     }
 }

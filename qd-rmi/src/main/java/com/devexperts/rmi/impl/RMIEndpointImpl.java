@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -61,7 +61,8 @@ public final class RMIEndpointImpl extends RMIEndpoint {
     private final Object lock; // is taken from qdEndpoint ans protects state
     private final QDEndpoint qdEndpoint;
 
-    private SerialClassContext serialContext;
+    private volatile SerialClassContext serialContext; // SYNC: none
+    private volatile SerialClassContext subjectSerialContext; // SYNC: none
 
     // Due to deadlock possibility both connections and endpointListeners cannot be guarded by lock
     private final SynchronizedIndexedSet<RMIConnection, RMIConnection> connections = new SynchronizedIndexedSet<>();
@@ -230,6 +231,16 @@ public final class RMIEndpointImpl extends RMIEndpoint {
     @Override
     public SerialClassContext getSerialClassContext() {
         return serialContext;
+    }
+
+    @Override
+    public SerialClassContext getSubjectSerialClassContext() {
+        return subjectSerialContext;
+    }
+
+    @Override
+    public void setSubjectSerialClassContext(SerialClassContext subjectSerialClassContext) {
+        this.subjectSerialContext = subjectSerialClassContext;
     }
 
     @Override

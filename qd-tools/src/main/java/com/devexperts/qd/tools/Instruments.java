@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2025 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -30,6 +30,7 @@ import com.dxfeed.ipf.tools.OCCParser;
 import com.dxfeed.ipf.transform.InstrumentProfileTransform;
 import com.dxfeed.ipf.transform.TransformCompilationException;
 import com.dxfeed.ipf.transform.TransformContext;
+import com.dxfeed.schedule.Schedule;
 
 import java.io.BufferedReader;
 import java.io.Closeable;
@@ -46,6 +47,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,13 +72,15 @@ public class Instruments extends AbstractTool {
     private static final boolean WRITE_EMPTY_RESULT_FILE =
         SystemProperties.getBooleanProperty("com.devexperts.qd.tools.instruments.writeEmptyResults", false);
 
+    private static final Pattern SCHEDULE_DEFINITION_PATTERN = Pattern.compile("\\w*\\([^()]*\\)");
+
     private final OptionString bizdate = new OptionString('b', "bizdate", "<date>",
         "Business date for filtering of active options, format YYYY-MM-DD, applicable only to OCC.xml file.");
     private final Option osi = new Option('o', "osi",
         "Use OSI symbology, implicit after OSI conversion, applicable only to OCC.xml file.");
     private final OptionMultiString generate = new OptionMultiString('g', "generate",
         "[<total>][{<min>,<max>}|{<length>}]",
-        "Generates instruments with specified parameters. " +
+        "Generate instruments with specified parameters. " +
         "Parameters: " +
         "<total> - number of symbols to generate (default: 100000); " +
         "<min>,<max>|<length> - either a fixed length for all symbols (e.g., 4) or a range (e.g., 1,6). " +
@@ -110,13 +114,24 @@ public class Instruments extends AbstractTool {
         "Execute command script. Option can be specified several times to execute several scripts.");
     private final OptionInteger performance = new OptionInteger('n', "performance", "<n>",
         "Run read/transform performance test n times.");
+    // FIXME: confirm option name and values
+    private final OptionString validate = new OptionString(Option.EMPTY_SHORT_NAME, "validate", "<mode>",
+        "Validate data consistency before writing:\n" +
+        "- none - no validation;\n" +
+        "- report - write anyway;\n" +
+        "- lenient - do not write on a critical problem (default);\n" +
+        "- strict - do not write on any problem.\n" +
+        "Server mode does not validate.");
+
+    private enum ValidationMode { NONE, REPORT, LENIENT, STRICT }
 
     InstrumentProfileServer server;
+    private ValidationMode validationMode;
 
     @Override
     protected Option[] getOptions() {
         return new Option[] { bizdate, osi, read, products, transform, merge, exclude, check, sort, write, script,
-            performance, generate, OptionLog.getInstance()
+            performance, generate, validate, OptionLog.getInstance()
         };
     }
 
@@ -130,6 +145,7 @@ public class Instruments extends AbstractTool {
             executeServerImpl();
             return;
         }
+        validationMode = validate.isSet() ? parseValidationMode(validate.getValue()) : ValidationMode.LENIENT;
         List<InstrumentProfile> profiles = new ArrayList<>();
         for (String source : generate.getValues()) {
             profiles = generate(profiles, source);
@@ -599,6 +615,8 @@ public class Instruments extends AbstractTool {
     }
 
     private List<InstrumentProfile> write(List<InstrumentProfile> profiles, String file) {
+        if (validationMode != ValidationMode.NONE)
+            validate(profiles, file);
         try {
             long time = System.currentTimeMillis();
             if (!profiles.isEmpty() || WRITE_EMPTY_RESULT_FILE) {
@@ -610,6 +628,130 @@ public class Instruments extends AbstractTool {
         } catch (IOException e) {
             log.error("Error writing file " + LogUtil.hideCredentials(file), e);
             throw new IllegalArgumentException(e);
+        }
+    }
+
+    private static ValidationMode parseValidationMode(String value) {
+        for (ValidationMode mode : ValidationMode.values()) {
+            if (mode.name().equalsIgnoreCase(value))
+                return mode;
+        }
+        throw new BadToolParametersException("Unknown --validate mode: " + value);
+    }
+
+    private void validate(List<InstrumentProfile> profiles, String file) {
+        long time = System.currentTimeMillis();
+        Map<String, ValidationResult> problemsByHours = new HashMap<>(); // trading hours -> problems, or null if valid
+        Map<String, List<String>> invalidSymbols = new LinkedHashMap<>();
+        for (InstrumentProfile ip : profiles) {
+            String hours = ip.getTradingHours();
+            if (hours.isEmpty())
+                continue;
+            ValidationResult problems;
+            if (problemsByHours.containsKey(hours)) {
+                problems = problemsByHours.get(hours);
+            } else {
+                problems = validateTradingHours(hours);
+                problemsByHours.put(hours, problems);
+            }
+            if (problems != null)
+                invalidSymbols.computeIfAbsent(hours, k -> new ArrayList<>()).add(ip.getSymbol());
+        }
+        if (invalidSymbols.isEmpty()) {
+            log.info("Validated " + profiles.size() + " profiles in " + secondsSince(time) + "s");
+            return;
+        }
+
+        int invalidCount = 0;
+        int criticalCount = 0;
+        boolean abortWrite = false;
+
+        log.warn("Validation issues on writing " + LogUtil.hideCredentials(file) + ":");
+        for (Map.Entry<String, List<String>> e : invalidSymbols.entrySet()) {
+            List<String> symbols = e.getValue();
+            ValidationResult vResult = problemsByHours.get(e.getKey());
+            invalidCount += symbols.size();
+            if (vResult.isCritical())
+                criticalCount += symbols.size();
+            String message = String.format("[%d] %s - Invalid TRADING_HOURS: %s", symbols.size(), symbols.get(0), vResult);
+            if (preventsWrite(vResult))
+                abortWrite = true;
+
+            if (vResult.isCritical()) {
+                log.error(message);
+            } else {
+                log.warn(message);
+            }
+        }
+        String summary = "Validated " + profiles.size() + " profiles for " + LogUtil.hideCredentials(file) +
+            " in " + secondsSince(time) + "s: " + invalidCount + " errors (" + criticalCount + " critical)";
+        if (!abortWrite) {
+            log.warn(summary);
+            return;
+        }
+        log.error(summary);
+        throw new IllegalArgumentException("Validation failed, " + LogUtil.hideCredentials(file) + " is not written");
+    }
+
+    private boolean preventsWrite(ValidationResult vResult) {
+        if (vResult == null)
+            return false;
+        return (validationMode == ValidationMode.STRICT) ||
+            (validationMode == ValidationMode.LENIENT && vResult.isCritical());
+    }
+
+    /**
+     * @return the problems, or {@code null} if every schedule definition in the trading hours is valid.
+     */
+    private static ValidationResult validateTradingHours(String hours) {
+        ValidationResult problems = new ValidationResult();
+        // Clients find definitions as laxly as this loop, so a malformed separator alone does not break them
+        Matcher m = SCHEDULE_DEFINITION_PATTERN.matcher(hours);
+        while (m.find() && problems.critical == null) {
+            try {
+                problems.warnings.addAll(Schedule.verifySchedule(m.group()));
+            } catch (IllegalArgumentException e) {
+                problems.critical = e.getMessage();
+            }
+        }
+        if (m.reset().find()) {
+            if (!isWellFormed(hours))
+                problems.warnings.add("Malformed trading hours " + hours);
+        } else {
+            problems.critical = "Broken trading hours " + hours;
+        }
+        return problems.critical == null && problems.warnings.isEmpty() ? null : problems;
+    }
+
+    // Definitions are separated by a single ';' and nothing else
+    private static boolean isWellFormed(String hours) {
+        Matcher m = SCHEDULE_DEFINITION_PATTERN.matcher(hours);
+        for (int start = 0;; start = m.end() + 1) {
+            m.region(start, hours.length());
+            if (!m.lookingAt())
+                return false;
+            if (m.end() == hours.length())
+                return true;
+            if (hours.charAt(m.end()) != ';')
+                return false;
+        }
+    }
+
+    private static class ValidationResult {
+        String critical; // makes Schedule.getInstance fail, or null
+        final List<String> warnings = new ArrayList<>();
+
+        public boolean isCritical() {
+            return critical != null;
+        }
+
+        @Override
+        public String toString() {
+            String str = critical;
+            for (String w : warnings) {
+                str = str == null ? w : str + "; " + w;
+            }
+            return str != null ? str : "";
         }
     }
 

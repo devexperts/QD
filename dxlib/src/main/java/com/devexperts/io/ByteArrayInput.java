@@ -2,7 +2,7 @@
  * !++
  * QDS - Quick Data Signalling Library
  * !-
- * Copyright (C) 2002 - 2021 Devexperts LLC
+ * Copyright (C) 2002 - 2026 Devexperts LLC
  * !-
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -13,53 +13,46 @@ package com.devexperts.io;
 
 import com.devexperts.util.ArrayUtil;
 
-import java.io.EOFException;
 import java.io.IOException;
 
 /**
- * An implementation of {@link BufferedInput} using single byte array buffer.
+ * An implementation of {@link BufferedInput} for fixed-length inputs using single byte array buffer.
+ *
+ * <p>This class does not support incrementally supplying data on demand when the limit is reached;
+ * {@link #readData()} method always returns -1.
  */
 public class ByteArrayInput extends BufferedInput {
     private static final int MIN_CAPACITY = 1024;
 
     /**
-     * This method is invoked when input methods need more bytes to read data
-     * by a default implementation of {@link #readData()}.
-     *
-     * <p>This implementation checks internal invariant that
-     * <code>{@link #position position} == {@link #limit limit}</code>
-     * and returns {@code -1}.
-     *
-     * @deprecated This method is provided for backwards compatibility, because
-     * it is extended in some legacy classes. It is always invoked with a length of 1.
-     * Override {@link #readData()} instead.
+     * @throws UnsupportedOperationException always
+     * @deprecated This method always throws UnsupportedOperationException, will be removed
      */
-    protected int readData(int length) throws IOException {
+    @Deprecated
+    protected final int readData(int length) throws IOException {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
+     * This class does not support incrementally supplying data on demand when the limit is reached.
+     * This method always returns -1.
+     *
+     * @return <code>-1</code> to show that no more data will be provided
+     * @throws IOException if an I/O error occurs
+     */
+    @Override
+    protected final int readData() throws IOException {
         checkEOB(); // throws exception if not all data was read
         return -1;
     }
 
     /**
-     * This method is invoked when input methods need more bytes to read data.
-     * This method shall make an attempt to read some bytes into the buffer.
-     * This method returns number of bytes actually read or value <code>-1</code>
-     * if no bytes can be read because the end of the stream has been reached.
-     * This method may block if needed.
-     * This method is allowed to update buffer, position, limit and totalPositionBase fields as needed.
-     *
-     * <p>This method shall never throw an {@link EOFException}.
-     *
-     * <p>This implementation invokes
-     * <code>{@link #readData(int) readData}(1)</code>
-     * for backwards compatibility.
-     *
-     * @return the total number of bytes read into the buffer, or
-     *         <code>-1</code> if there is no more data because the end of the stream has been reached
-     * @throws IOException if an I/O error occurs
+     * {@inheritDoc}
      */
     @Override
-    protected int readData() throws IOException {
-        return readData(1);
+    public void checkEncapsulatedLength(long length, long min, long max) throws IOException {
+        if (length < min || length > max || length > limit - position)
+            throw new IOException("Illegal length: " + length);
     }
 
     /**

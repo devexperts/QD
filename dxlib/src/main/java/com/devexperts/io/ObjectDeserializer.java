@@ -100,8 +100,7 @@ class ObjectDeserializer {
 
     static Object readCompact(DataInput in, SerialClassContext serialContext) throws IOException {
         long length = IOUtil.readCompactLong(in);
-        if (length < -1 || length > Integer.MAX_VALUE)
-            throw new IOException("Illegal length: " + length);
+        IOUtil.checkEncapsulatedLength(in, length, -1, Integer.MAX_VALUE);
         if (length == -1)
             return null;
         return readBody(in, (int) length, serialContext);
